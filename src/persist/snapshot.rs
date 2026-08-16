@@ -111,6 +111,10 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    /// Raw OSC 0/2 title. Only the agent re-emits it, so without this a restored
+    /// pane shows no title until it next changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +382,7 @@ fn capture_tab(
                 agent: resume.agent.clone(),
                 argv: resume.argv.clone(),
             });
+        let terminal_title = terminal.and_then(|terminal| terminal.terminal_title.clone());
         panes.insert(
             id.raw(),
             PaneSnapshot {
@@ -388,6 +393,7 @@ fn capture_tab(
                 agent_session,
                 agent_resume,
                 launch_argv,
+                terminal_title,
             },
         );
     }
@@ -516,6 +522,7 @@ pub(super) fn snapshot_file_version(content: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -707,6 +714,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                terminal_title: None,
             },
         );
         panes.insert(
@@ -719,6 +727,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                terminal_title: None,
             },
         );
 
@@ -1405,6 +1414,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                terminal_title: None,
             },
         );
         panes.insert(
@@ -1419,6 +1429,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                terminal_title: None,
             },
         );
 
