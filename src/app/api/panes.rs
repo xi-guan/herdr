@@ -1,15 +1,15 @@
 use bytes::Bytes;
 
 use crate::api::schema::{
-    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneCopyMotion,
-    PaneCopyMotionParams, PaneCopySearchDirection, PaneCopySearchParams, PaneCurrentParams,
-    PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
+    EventData, EventEnvelope, EventKind, PaneClearAgentAuthorityParams, PaneContentRevisionsParams,
+    PaneCopyMotion, PaneCopyMotionParams, PaneCopySearchDirection, PaneCopySearchParams,
+    PaneCurrentParams, PaneDirection, PaneEdgesParams, PaneEdgesResult, PaneFocusDirectionParams,
     PaneFocusDirectionReason, PaneFocusDirectionResult, PaneInfo, PaneInputSetParams,
     PaneLayoutPane, PaneLayoutParams, PaneLayoutRect, PaneLayoutSnapshot, PaneLayoutSplit,
     PaneListParams, PaneMoveDestination, PaneMoveParams, PaneMoveReason, PaneMoveResult,
-    PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
-    PaneProcessInfoProcess, PaneReadParams, PaneReadResult, PaneReleaseAgentParams,
-    PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
+    PaneNeighborParams, PaneNeighborResult, PaneOutputChangedEvent, PaneProcessInfo,
+    PaneProcessInfoParams, PaneProcessInfoProcess, PaneReadParams, PaneReadResult,
+    PaneReleaseAgentParams, PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
     PaneReportMetadataParams, PaneResizeParams, PaneResizeReason, PaneResizeResult,
     PaneScrollParams, PaneSelectionReadParams, PaneSendInputParams, PaneSendKeysParams,
     PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneSwapReason, PaneSwapResult,
@@ -146,6 +146,49 @@ impl App {
             Ok(panes) => encode_success(id, ResponseResult::PaneList { panes }),
             Err((code, message)) => encode_error(id, &code, message),
         }
+    }
+
+    pub(super) fn handle_pane_content_revisions(
+        &self,
+        id: String,
+        params: PaneContentRevisionsParams,
+    ) -> String {
+        // ids and one counter per pane: no cwd, process or token lookups on this per-tick poll
+        let revision = |ws_idx: usize, pane_id: PaneId| {
+            Some(PaneOutputChangedEvent {
+                pane_id: self.public_pane_id(ws_idx, pane_id)?,
+                workspace_id: self.public_workspace_id(ws_idx),
+                revision: self
+                    .state
+                    .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+                    .map_or(0, |runtime| runtime.settled_content_revision()),
+            })
+        };
+        let panes: Vec<_> = match params.pane_id.as_deref() {
+            Some(target) => {
+                let Some(pane) = self
+                    .parse_pane_id(target)
+                    .and_then(|(ws_idx, pane_id)| revision(ws_idx, pane_id))
+                else {
+                    return pane_not_found(id, target);
+                };
+                vec![pane]
+            }
+            None => self
+                .state
+                .workspaces
+                .iter()
+                .enumerate()
+                .flat_map(|(ws_idx, ws)| {
+                    ws.tabs
+                        .iter()
+                        .flat_map(|tab| tab.layout.pane_ids())
+                        .map(move |pane_id| (ws_idx, pane_id))
+                })
+                .filter_map(|(ws_idx, pane_id)| revision(ws_idx, pane_id))
+                .collect(),
+        };
+        serde_json::json!({ "id": id, "result": { "panes": panes } }).to_string()
     }
 
     pub(super) fn handle_pane_current(&mut self, id: String, params: PaneCurrentParams) -> String {
@@ -2322,6 +2365,7 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::{
         api::schema::{ErrorResponse, SplitDirection, SuccessResponse},

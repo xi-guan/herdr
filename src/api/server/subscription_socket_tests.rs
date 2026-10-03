@@ -1,3 +1,5 @@
+mod fork;
+
 use super::*;
 use crate::api::schema::{
     AgentStatus, EventData, EventEnvelope, EventKind, PaneInfo, PaneReadResult, ReadFormat,
@@ -254,6 +256,33 @@ fn reply_to_probe(request: ApiRequestMessage) {
         ref other => panic!("unexpected subscription probe: {other:?}"),
     };
     reply(request, result);
+}
+
+fn agent_status_event(title: &str) -> EventEnvelope {
+    EventEnvelope {
+        event: EventKind::PaneAgentStatusChanged,
+        data: EventData::PaneAgentStatusChanged {
+            pane_id: "pane_1".into(),
+            workspace_id: "workspace_1".into(),
+            agent_status: AgentStatus::Working,
+            agent: Some("pi".into()),
+            title: Some(title.into()),
+            display_agent: None,
+            state_labels: Default::default(),
+        },
+    }
+}
+
+fn reply_with_revision(request: ApiRequestMessage, revision: u64) {
+    assert!(matches!(
+        request.request.method,
+        Method::PaneContentRevisions(_)
+    ));
+    let panes = json!([{"pane_id": "pane_1", "workspace_id": "workspace_1", "revision": revision}]);
+    request
+        .respond_to
+        .send(json!({"id": request.request.id, "result": {"panes": panes}}).to_string())
+        .unwrap();
 }
 
 #[test]
