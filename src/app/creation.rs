@@ -215,19 +215,61 @@ impl App {
         else {
             return;
         };
+        self.open_column_beside(ws_idx, root_pane, cwd);
+    }
+
+    pub(crate) fn keep_seam_after_pane_removal(&mut self, ws_idx: usize, tab_idx: usize) {
+        if self.state.view.reserved_columns == 0 {
+            return;
+        }
+        let Some(lone) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.get(tab_idx))
+            .filter(|tab| tab.layout.pane_count() == 1)
+            .map(|tab| tab.layout.focused())
+        else {
+            return;
+        };
+        let cwd = self.resolved_new_workspace_cwd_from_tab(ws_idx, Some(tab_idx));
+        let Some(placeholder) = self.open_column_beside(ws_idx, lone, cwd) else {
+            return;
+        };
+        if let Some(tab) = self
+            .state
+            .workspaces
+            .get_mut(ws_idx)
+            .and_then(|ws| ws.tabs.get_mut(tab_idx))
+        {
+            tab.layout.mark_placeholder(placeholder);
+        }
+        if let Some(pane) = self.pane_info(ws_idx, placeholder) {
+            self.emit_event(EventEnvelope {
+                event: EventKind::PaneCreated,
+                data: EventData::PaneCreated { pane },
+            });
+        }
+    }
+
+    /// A plain shell in `cwd` to the right of `beside`, unfocused.
+    pub(crate) fn open_column_beside(
+        &mut self,
+        ws_idx: usize,
+        beside: crate::layout::PaneId,
+        cwd: PathBuf,
+    ) -> Option<crate::layout::PaneId> {
         let (rows, cols) = two_column_pane_size(&self.state, 1);
         let default_shell = self.state.default_shell.clone();
         let shell_mode = self.state.shell_mode;
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.state.host_terminal_appearance;
-        let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
-            return;
-        };
+        let ws = self.state.workspaces.get_mut(ws_idx)?;
         // not focused: a new space should open on the column its caller seeded, not on
         // the spare shell beside it
         let Some(Ok((_, new_pane))) = ws.split_pane_with_ratio(
-            root_pane,
+            beside,
             TWO_COLUMN_DIRECTION,
             TWO_COLUMN_RATIO,
             rows,
@@ -240,7 +282,7 @@ impl App {
             Vec::new(),
             false,
         ) else {
-            return;
+            return None;
         };
         self.terminal_runtimes
             .insert(new_pane.terminal.id.clone(), new_pane.runtime);
@@ -249,6 +291,7 @@ impl App {
         self.state
             .terminals
             .insert(new_pane.terminal.id.clone(), new_pane.terminal);
+        Some(new_pane.pane_id)
     }
 
     pub(super) fn collect_panes_for_workspace(

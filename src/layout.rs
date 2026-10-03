@@ -60,6 +60,29 @@ pub struct SplitBorder {
     pub path: Vec<bool>,
 }
 
+/// where panes tile; `Gutter` holds the root split's two sides apart around a reserved seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneArea {
+    Whole(Rect),
+    Gutter { left: Rect, right: Rect },
+}
+
+impl PaneArea {
+    /// the one box covering both sides and the gutter, for zoom and popups.
+    pub fn bounds(self) -> Rect {
+        match self {
+            Self::Whole(area) => area,
+            Self::Gutter { left, right } => Rect {
+                width: (right.x + right.width).saturating_sub(left.x),
+                ..left
+            },
+        }
+    }
+}
+
+// narrower than this a side holds a border pair and little else, so the seam is refused
+const MIN_GUTTER_SIDE: u16 = 20;
+
 /// Cardinal direction for pane navigation.
 #[derive(Debug, Clone, Copy)]
 pub enum NavDirection {
@@ -89,6 +112,7 @@ pub struct TileLayout {
     /// (`split_pane`, `close_pane`, unfocused `insert_pane_near`) so internal
     /// focus excursions never corrupt it.
     prev_focus: Option<PaneId>,
+    placeholder: Option<PaneId>,
 }
 
 impl TileLayout {
@@ -101,6 +125,7 @@ impl TileLayout {
                 root: Node::Pane(root_id),
                 focus: root_id,
                 prev_focus: None,
+                placeholder: None,
             },
             root_id,
         )
@@ -108,6 +133,9 @@ impl TileLayout {
 
     /// Move focus, recording the pane being left. No-op when focus is unchanged.
     fn set_focus(&mut self, id: PaneId) {
+        if self.placeholder == Some(id) {
+            self.placeholder = None;
+        }
         if id != self.focus {
             self.prev_focus = Some(self.focus);
             self.focus = id;
@@ -116,6 +144,14 @@ impl TileLayout {
 
     pub fn focused(&self) -> PaneId {
         self.focus
+    }
+
+    pub fn mark_placeholder(&mut self, id: PaneId) {
+        self.placeholder = Some(id);
+    }
+
+    pub fn placeholder(&self) -> Option<PaneId> {
+        self.placeholder
     }
 
     pub fn pane_count(&self) -> usize {
@@ -132,6 +168,7 @@ impl TileLayout {
     /// Compute pane rects as they will be after splitting `target`, without
     /// changing the layout. Returns the rects and the new pane's index; the
     /// new pane's entry carries `target`'s id.
+    #[cfg(test)]
     pub fn panes_after_split(
         &self,
         area: Rect,
@@ -139,7 +176,36 @@ impl TileLayout {
         direction: Direction,
         ratio: f32,
     ) -> Option<(Vec<PaneInfo>, usize)> {
-        let mut panes = self.panes(area);
+        self.panes_after_split_in(PaneArea::Whole(area), target, direction, ratio)
+    }
+
+    /// `panes_after_split`, honouring a reserved gutter when there is one.
+    pub fn panes_after_split_in(
+        &self,
+        area: PaneArea,
+        target: PaneId,
+        direction: Direction,
+        ratio: f32,
+    ) -> Option<(Vec<PaneInfo>, usize)> {
+        if let (PaneArea::Gutter { left, right }, Node::Pane(id)) = (area, &self.root) {
+            // splitting the lone pane makes the root, so the gutter parts the two halves
+            if *id != target {
+                return None;
+            }
+            let half = |rect: Rect, is_focused: bool| PaneInfo {
+                id: target,
+                rect,
+                inner_rect: rect,
+                scrollbar_rect: None,
+                borders: Borders::NONE,
+                is_focused,
+            };
+            return Some((
+                vec![half(left, self.focus == target), half(right, false)],
+                1,
+            ));
+        }
+        let mut panes = self.panes_in(area);
         let index = panes.iter().position(|info| info.id == target)?;
         let (first, second) = split_rect(panes[index].rect, direction, valid_split_ratio(ratio));
         panes[index].rect = first;
@@ -156,6 +222,63 @@ impl TileLayout {
     pub fn splits(&self, area: Rect) -> Vec<SplitBorder> {
         let mut result = Vec::new();
         collect_splits(&self.root, area, &mut Vec::new(), &mut result);
+        result
+    }
+
+    /// (left, gutter, right) on the root seam; none without a left/right root or room for both sides.
+    pub fn gutter_areas(&self, area: Rect, gutter: u16) -> Option<(Rect, Rect, Rect)> {
+        let Node::Split {
+            direction, ratio, ..
+        } = &self.root
+        else {
+            return None;
+        };
+        gutter_for(*direction, *ratio, area, gutter)
+    }
+
+    /// `gutter_areas` for the layout as it will be once `target` is split.
+    pub fn gutter_areas_after_split(
+        &self,
+        area: Rect,
+        gutter: u16,
+        target: PaneId,
+        direction: Direction,
+        ratio: f32,
+    ) -> Option<(Rect, Rect, Rect)> {
+        match &self.root {
+            Node::Pane(id) if *id == target => {
+                gutter_for(direction, valid_split_ratio(ratio), area, gutter)
+            }
+            Node::Pane(_) => None,
+            Node::Split { .. } => self.gutter_areas(area, gutter),
+        }
+    }
+
+    /// `panes`, honouring a reserved gutter when there is one.
+    pub fn panes_in(&self, area: PaneArea) -> Vec<PaneInfo> {
+        let PaneArea::Gutter { left, right } = area else {
+            return self.panes(area.bounds());
+        };
+        let Node::Split { first, second, .. } = &self.root else {
+            return self.panes(area.bounds());
+        };
+        let mut result = Vec::new();
+        collect_panes(first, left, self.focus, &mut result);
+        collect_panes(second, right, self.focus, &mut result);
+        result
+    }
+
+    /// `splits` without the root boundary under a gutter, which belongs to whatever fills it.
+    pub fn splits_in(&self, area: PaneArea) -> Vec<SplitBorder> {
+        let PaneArea::Gutter { left, right } = area else {
+            return self.splits(area.bounds());
+        };
+        let Node::Split { first, second, .. } = &self.root else {
+            return self.splits(area.bounds());
+        };
+        let mut result = Vec::new();
+        collect_splits(first, left, &mut vec![false], &mut result);
+        collect_splits(second, right, &mut vec![true], &mut result);
         result
     }
 
@@ -243,6 +366,9 @@ impl TileLayout {
             self.root = new_root;
             self.focus = new_focus;
             self.prev_focus = None;
+            self.placeholder = self
+                .placeholder
+                .filter(|pane| *pane != target && *pane != new_focus);
             true
         } else {
             false
@@ -266,6 +392,9 @@ impl TileLayout {
         self.root = new_root;
         if self.prev_focus == Some(id) {
             self.prev_focus = None;
+        }
+        if self.placeholder == Some(id) {
+            self.placeholder = None;
         }
         true
     }
@@ -359,6 +488,7 @@ impl TileLayout {
             root,
             focus,
             prev_focus: None,
+            placeholder: None,
         }
     }
 }
@@ -697,6 +827,40 @@ fn get_ratio_at(node: &Node, path: &[bool]) -> Option<f32> {
     }
 }
 
+fn gutter_for(
+    direction: Direction,
+    ratio: f32,
+    area: Rect,
+    gutter: u16,
+) -> Option<(Rect, Rect, Rect)> {
+    if direction != Direction::Horizontal {
+        return None;
+    }
+    let tiled = area.width.checked_sub(gutter)?;
+    // the seam lands where the root ratio already puts it, so saved ratios keep their meaning
+    let (left, right) = split_rect(
+        Rect {
+            width: tiled,
+            ..area
+        },
+        Direction::Horizontal,
+        ratio,
+    );
+    if left.width < MIN_GUTTER_SIDE || right.width < MIN_GUTTER_SIDE {
+        return None;
+    }
+    let gutter_rect = Rect {
+        x: left.x + left.width,
+        width: gutter,
+        ..area
+    };
+    let right = Rect {
+        x: gutter_rect.x + gutter,
+        ..right
+    };
+    Some((left, gutter_rect, right))
+}
+
 fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
     match direction {
         Direction::Horizontal => {
@@ -720,6 +884,7 @@ fn split_rect(area: Rect, direction: Direction, ratio: f32) -> (Rect, Rect) {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
 
     #[test]
@@ -917,6 +1082,18 @@ mod tests {
                 }),
             },
             pane(2),
+        )
+    }
+
+    fn two_column_layout(ratio: f32) -> TileLayout {
+        TileLayout::from_saved(
+            Node::Split {
+                direction: Direction::Horizontal,
+                ratio,
+                first: Box::new(Node::Pane(pane(1))),
+                second: Box::new(Node::Pane(pane(2))),
+            },
+            pane(1),
         )
     }
 

@@ -33,7 +33,7 @@ fn a_server_mid_handoff_refuses_with_its_shutdown_reason() {
             exact_geometry: false,
             sgr_mouse: false,
         },
-        Some(crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 }),
+        Some((crate::protocol::ClientSurfaceSize { cols: 80, rows: 24 }, 0)),
         false,
         false,
         false,

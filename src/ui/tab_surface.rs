@@ -2,7 +2,7 @@ use ratatui::{layout::Rect, Frame};
 
 use super::panes::{compute_pane_infos_for_tab, render_panes, resize_tab_panes};
 use crate::app::AppState;
-use crate::layout::{PaneInfo, SplitBorder};
+use crate::layout::{PaneArea, PaneInfo, SplitBorder, TileLayout};
 use crate::protocol::CursorState;
 use crate::terminal::TerminalRuntimeRegistry;
 
@@ -12,10 +12,90 @@ pub(crate) struct TabSurfaceTarget {
     pub(crate) tab_index: usize,
 }
 
+/// a pane surface and the columns a client keeps free inside it for its own chrome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SurfaceArea {
+    pub(crate) rect: Rect,
+    pub(crate) reserved_columns: u16,
+}
+
+impl From<Rect> for SurfaceArea {
+    fn from(rect: Rect) -> Self {
+        Self {
+            rect,
+            reserved_columns: 0,
+        }
+    }
+}
+
+impl SurfaceArea {
+    pub(crate) fn new(rect: Rect, reserved_columns: u16) -> Self {
+        Self {
+            rect,
+            reserved_columns,
+        }
+    }
+
+    // a reservation that would leave no pane column is not one the surface can honour
+    pub(crate) fn reserved(self) -> u16 {
+        if self.reserved_columns < self.rect.width {
+            self.reserved_columns
+        } else {
+            0
+        }
+    }
+
+    /// the surface with any reservation held at its left edge.
+    pub(crate) fn unreserved(self) -> Rect {
+        let reserved = self.reserved();
+        Rect {
+            x: self.rect.x.saturating_add(reserved),
+            width: self.rect.width - reserved,
+            ..self.rect
+        }
+    }
+
+    /// where a layout's panes tile and which columns stay free: its root seam, else the left edge.
+    pub(crate) fn layout_area(self, layout: &TileLayout, zoomed: bool) -> (PaneArea, Option<Rect>) {
+        let reserved = self.reserved();
+        if reserved == 0 {
+            return (PaneArea::Whole(self.rect), None);
+        }
+        // a zoomed tab shows one pane, so there is no seam left to sit on
+        if let Some((left, gutter, right)) = (!zoomed)
+            .then(|| layout.gutter_areas(self.rect, reserved))
+            .flatten()
+        {
+            return (PaneArea::Gutter { left, right }, Some(gutter));
+        }
+        self.edge_area()
+    }
+
+    /// panes beside a reservation held at the left edge, as when there is no seam to sit on.
+    pub(crate) fn edge_area(self) -> (PaneArea, Option<Rect>) {
+        let reserved = self.reserved();
+        (
+            PaneArea::Whole(self.unreserved()),
+            (reserved > 0).then_some(Rect {
+                width: reserved,
+                ..self.rect
+            }),
+        )
+    }
+
+    pub(crate) fn tab_area(self, tab: &crate::workspace::Tab) -> (PaneArea, Option<Rect>) {
+        self.layout_area(&tab.layout, tab.zoomed)
+    }
+}
+
 pub(crate) struct TabSurfaceLayout {
     pub(crate) target: Option<TabSurfaceTarget>,
     pub(crate) pane_infos: Vec<PaneInfo>,
     pub(crate) split_borders: Vec<SplitBorder>,
+    /// the box the panes tile in, which popups center on
+    pub(crate) pane_bounds: Rect,
+    /// columns of the surface left free for the client
+    pub(crate) reserved: Option<Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -28,7 +108,7 @@ pub(crate) struct TabSurfaceView<'a> {
 pub(crate) fn compute_tab_surface(
     app: &AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
-    area: Rect,
+    area: impl Into<SurfaceArea>,
     resize_panes: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) -> TabSurfaceLayout {
@@ -53,22 +133,27 @@ pub(crate) fn compute_tab_surface_for(
     app: &AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
     target: Option<TabSurfaceTarget>,
-    area: Rect,
+    area: impl Into<SurfaceArea>,
     resize_panes: bool,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) -> TabSurfaceLayout {
+    let area = area.into();
     let tab = target.and_then(|target| {
         app.workspaces
             .get(target.workspace_index)?
             .tabs
             .get(target.tab_index)
     });
+    let (pane_area, reserved) = match tab {
+        Some(tab) => area.tab_area(tab),
+        None => area.edge_area(),
+    };
     let split_borders = tab
         .map(|tab| {
             if tab.zoomed {
                 Vec::new()
             } else {
-                tab.layout.splits(area)
+                tab.layout.splits_in(pane_area)
             }
         })
         .unwrap_or_default();
@@ -78,7 +163,7 @@ pub(crate) fn compute_tab_surface_for(
             terminal_runtimes,
             target.workspace_index,
             target.tab_index,
-            area,
+            pane_area,
             resize_panes,
             cell_size,
         )
@@ -88,15 +173,18 @@ pub(crate) fn compute_tab_surface_for(
         target,
         pane_infos,
         split_borders,
+        pane_bounds: pane_area.bounds(),
+        reserved,
     }
 }
 
+/// size a tab's runtimes for its own shape, so a background tab is already right when shown.
 pub(crate) fn resize_tab_surface(
     app: &AppState,
     terminal_runtimes: &TerminalRuntimeRegistry,
     workspace_index: usize,
     tab_index: usize,
-    area: Rect,
+    area: impl Into<SurfaceArea>,
     cell_size: crate::kitty_graphics::HostCellSize,
 ) {
     let Some(tab) = app
@@ -111,7 +199,7 @@ pub(crate) fn resize_tab_surface(
         terminal_runtimes,
         workspace_index,
         tab,
-        area,
+        area.into().tab_area(tab).0,
         cell_size,
     );
 }
@@ -210,6 +298,7 @@ pub(crate) fn tab_surface_cursor(
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::workspace::Workspace;
     use ratatui::backend::TestBackend;
@@ -285,4 +374,28 @@ mod tests {
             .any(|(_, symbol, link)| { symbol == "L" && link == uri }));
         assert!(tab_surface_cursor(&app, &TerminalRuntimeRegistry::new(), surface_view,).is_some());
     }
+
+    fn app_with(workspace: Workspace) -> AppState {
+        let mut app = AppState::test_new();
+        app.workspaces = vec![workspace];
+        app.active = Some(0);
+        app.selected = 0;
+        app
+    }
+
+    fn surface_for(app: &AppState, tab_index: usize, area: SurfaceArea) -> TabSurfaceLayout {
+        compute_tab_surface_for(
+            app,
+            &TerminalRuntimeRegistry::new(),
+            Some(TabSurfaceTarget {
+                workspace_index: 0,
+                tab_index,
+            }),
+            area,
+            false,
+            crate::kitty_graphics::HostCellSize::default(),
+        )
+    }
+
+    const SURFACE: Rect = Rect::new(0, 0, 106, 19);
 }

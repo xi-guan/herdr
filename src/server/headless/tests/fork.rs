@@ -1,5 +1,76 @@
 use super::*;
 
+// the client places its sidebar from the snapshot paired with the very surface it sits in
+#[tokio::test]
+async fn a_reserving_shell_is_told_where_its_columns_were_left() {
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("centered");
+    let left = workspace.tabs[0].root_pane;
+    let right = workspace.test_split(ratatui::layout::Direction::Horizontal);
+    let single_tab = workspace.test_add_tab(Some("single"));
+    let single = workspace.tabs[single_tab].root_pane;
+    for (pane, text) in [
+        (left, &b"LEFT"[..]),
+        (right, &b"RIGHT"[..]),
+        (single, &b"SINGLE"[..]),
+    ] {
+        workspace.insert_test_runtime(
+            pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(10, 5, text),
+        );
+    }
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    let (writer, control, render) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            surface_reserved_columns: 26,
+            client_id: 31,
+            surface_cols: 106,
+            surface_rows: 19,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: false,
+            mouse_capture: false,
+            surface_active: true,
+            writer,
+        })
+    );
+    let seed = client_shell_snapshot(&control);
+    assert_eq!(seed.surface_reservation, None);
+    // the hidden single-pane tab keeps the reservation at its edge, not on a seam it lacks
+    let single_size = server.app.state.workspaces[0].test_runtimes[&single].current_size();
+    assert_eq!(single_size.1, 106 - 26 - 1);
+
+    server.render_and_stream();
+    let snapshot = client_shell_snapshot(&control);
+    let surface = recv_pane_surface(&render, "centered surface");
+    assert_eq!(surface.projection_revision, snapshot.revision);
+    assert_eq!(
+        snapshot.surface_reservation,
+        Some(protocol::SurfaceRect {
+            x: 40,
+            y: 0,
+            width: 26,
+            height: 19,
+        })
+    );
+    assert_eq!((surface.frame.width, surface.frame.height), (106, 19));
+    let mut rects: Vec<_> = surface.panes.iter().map(|pane| pane.rect).collect();
+    rects.sort_by_key(|rect| rect.x);
+    assert_eq!(rects[0].x + rects[0].width, 40);
+    assert_eq!(rects[1].x, 66);
+    assert!(surface.splits.is_empty());
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn typing_into_a_pane_lets_go_of_its_held_border_colour() {
     let mut server = test_headless_server();

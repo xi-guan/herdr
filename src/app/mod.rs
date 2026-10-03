@@ -535,6 +535,7 @@ impl App {
             view: state::ViewState {
                 terminal_area: Rect::default(),
                 pane_infos: Vec::new(),
+                reserved_columns: 0,
             },
             update_available,
             update_install_command,

@@ -436,6 +436,7 @@ impl App {
             );
         }
         if let Some((ws_idx, tab_idx)) = pane_exit_layout_target {
+            self.keep_seam_after_pane_removal(ws_idx, tab_idx);
             self.emit_layout_updated_event(ws_idx, tab_idx);
         }
 
