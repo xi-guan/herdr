@@ -38,6 +38,7 @@ impl App {
                 segment_index,
                 result,
             } => self.handle_tab_bar_command_finished(generation, segment_index, result),
+            AppEvent::ClaudeUsage(ev) => self.handle_claude_usage_event(ev),
             AppEvent::WorktreeReadFinished(result) => {
                 let changes_workspace = matches!(
                     &result.request.method,
@@ -158,6 +159,11 @@ impl App {
         } = ev
         {
             let _ = self.handle_tab_bar_command_finished(generation, segment_index, result);
+            return Vec::new();
+        }
+
+        if let AppEvent::ClaudeUsage(ev) = ev {
+            let _ = self.handle_claude_usage_event(ev);
             return Vec::new();
         }
 
@@ -1281,6 +1287,24 @@ impl App {
             Method::PluginPaneClose(params) => {
                 return self.handle_plugin_pane_close(request.id, params);
             }
+            // stored values only, as in the client-shell snapshot; no reading yet is empty, not an error
+            Method::ClaudeUsage(_) => SuccessResponse {
+                id: request.id,
+                result: ResponseResult::ClaudeUsage {
+                    windows: self
+                        .state
+                        .claude_usage
+                        .iter()
+                        .flat_map(|usage| &usage.windows)
+                        .map(|window| crate::api::schema::ClaudeUsageWindowInfo {
+                            label: window.label.clone(),
+                            percent: window.percent,
+                            resets_at: window.resets_at,
+                        })
+                        .collect(),
+                    seven_day_tokens: self.state.claude_seven_day_tokens,
+                },
+            },
             _ => {
                 return responses::encode_error(
                     request.id,
@@ -1427,6 +1451,7 @@ pub(super) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::detect::{Agent, AgentState};
 

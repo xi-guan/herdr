@@ -238,6 +238,23 @@ pub(super) fn snapshot_with_completions(
                 body: notes.body.clone(),
                 preview: notes.preview,
             });
+    // stored values only: the countdown is the client's, so this does not change between reads
+    let claude_usage = (app.state.claude_usage.is_some()
+        || app.state.claude_seven_day_tokens.is_some())
+    .then(|| protocol::ClientShellClaudeUsage {
+        windows: app
+            .state
+            .claude_usage
+            .iter()
+            .flat_map(|usage| &usage.windows)
+            .map(|window| protocol::ClientShellUsageWindow {
+                label: window.label.clone(),
+                percent: window.percent,
+                resets_at: window.resets_at,
+            })
+            .collect(),
+        seven_day_tokens: app.state.claude_seven_day_tokens,
+    });
 
     let shell = protocol::ClientShellSnapshot {
         boot_id: boot_id.to_owned(),
@@ -263,6 +280,7 @@ pub(super) fn snapshot_with_completions(
         panes,
         agents,
         commands: app.client_shell_command_manifest(),
+        claude_usage,
     };
     (shell, completions)
 }
@@ -627,6 +645,7 @@ fn split_hit_rect(
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]

@@ -4,8 +4,21 @@ use std::time::Instant;
 use std::time::Duration;
 
 use super::{
-    background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL, MIN_RENDER_INTERVAL,
+    auto_updates_enabled, background_update_check_enabled, App, AUTO_UPDATE_CHECK_INTERVAL,
+    MIN_RENDER_INTERVAL,
 };
+use crate::events::AppEvent;
+use crate::usage::UsageEvent;
+
+// the refusal window is minutes long: retry well before the next read, doubling up to that interval
+fn claude_usage_retry_delay(refusals: u32) -> std::time::Duration {
+    const FIRST: u64 = 60;
+    let cap = crate::usage::POLL_INTERVAL.as_secs();
+    // clamped far below an overflowing shift: the ladder reaches the cap after two doublings
+    let doublings = refusals.saturating_sub(1).min(8);
+    std::time::Duration::from_secs((FIRST << doublings).min(cap))
+}
+
 fn retain_detached_process_after_wait(
     pid: u32,
     result: std::io::Result<Option<std::process::ExitStatus>>,
@@ -140,6 +153,70 @@ impl App {
         }
     }
 
+    pub(crate) fn run_claude_usage_polls_if_due(&mut self, now: Instant) {
+        // off in debug builds like the update checks, so tests never touch claude's credentials
+        if !auto_updates_enabled(self.policy.background_updates) {
+            return;
+        }
+        if self
+            .next_claude_usage_poll
+            .is_none_or(|deadline| now >= deadline)
+        {
+            self.next_claude_usage_poll = Some(now + crate::usage::POLL_INTERVAL);
+            // only the first read of a run may come off disk; after that the point is whether it moved
+            let stored = self.state.claude_usage.is_none();
+            let usage_tx = self.event_tx.clone();
+            if let Err(err) = crate::thread_spawn::spawn_named("herdr-claude-usage", move || {
+                crate::usage::poll(usage_tx, stored)
+            }) {
+                tracing::warn!(err = %err, "failed to spawn claude usage thread");
+            }
+        }
+        if self
+            .next_claude_tokens_poll
+            .is_none_or(|deadline| now >= deadline)
+        {
+            self.next_claude_tokens_poll = Some(now + crate::usage::TOKEN_POLL_INTERVAL);
+            let tokens_tx = self.event_tx.clone();
+            if let Err(err) = crate::thread_spawn::spawn_named("herdr-claude-tokens", move || {
+                let tokens = crate::usage::seven_day_tokens();
+                tracing::debug!(?tokens, "read claude token tally");
+                let _ = tokens_tx.blocking_send(AppEvent::ClaudeUsage(UsageEvent::Tokens(tokens)));
+            }) {
+                tracing::warn!(err = %err, "failed to spawn claude token tally thread");
+            }
+        }
+    }
+
+    pub(crate) fn handle_claude_usage_event(&mut self, ev: UsageEvent) -> bool {
+        let changed = match ev {
+            UsageEvent::Read { usage, live } => {
+                if live {
+                    self.claude_usage_refusals = 0;
+                }
+                let changed = self.state.claude_usage.as_ref() != Some(&usage);
+                self.state.claude_usage = Some(usage);
+                changed
+            }
+            UsageEvent::Unavailable => {
+                self.claude_usage_refusals = self.claude_usage_refusals.saturating_add(1);
+                self.next_claude_usage_poll =
+                    Some(Instant::now() + claude_usage_retry_delay(self.claude_usage_refusals));
+                false
+            }
+            UsageEvent::Tokens(tokens) => {
+                let changed = self.state.claude_seven_day_tokens != tokens;
+                self.state.claude_seven_day_tokens = tokens;
+                changed
+            }
+        };
+        if changed {
+            self.render_dirty.request_generic();
+            self.render_notify.notify_one();
+        }
+        changed
+    }
+
     pub(crate) fn next_headless_loop_deadline_with_git_refresh(
         &self,
         now: Instant,
@@ -163,6 +240,13 @@ impl App {
                 .then(|| self.git_refresh_deadline())
                 .flatten(),
             self.restored_worktree_validation_retry_at,
+            // like git refresh, the claude polls only run while a client is attached to see them
+            include_git_refresh
+                .then_some(self.next_claude_usage_poll)
+                .flatten(),
+            include_git_refresh
+                .then_some(self.next_claude_tokens_poll)
+                .flatten(),
             self.next_auto_update_check,
             self.next_agent_manifest_update_check,
             self.agent_metadata_deadline,
@@ -214,6 +298,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::workspace::Workspace;
 
@@ -236,6 +321,16 @@ mod tests {
         let interrupted = std::io::Error::new(std::io::ErrorKind::Interrupted, "test interrupt");
 
         assert!(retain_detached_process_after_wait(42, Err(interrupted)));
+    }
+
+    fn test_app() -> super::super::App {
+        super::super::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            tokio::sync::mpsc::unbounded_channel().1,
+            crate::api::EventHub::default(),
+        )
     }
 
     fn test_app_with_pane() -> (super::super::App, crate::layout::PaneId) {

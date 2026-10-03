@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::ClientShellUsageWindow;
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -220,6 +221,7 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
+    render_claude_usage(buffer, area, snapshot, palette, hits);
     render_tab_bar_status(buffer, area, snapshot, palette);
 }
 
@@ -289,6 +291,162 @@ fn render_tab_bar_status(
         put_text(buffer, x, area.y, width, &segment.text, style);
         x = x.saturating_add(width);
     }
+}
+
+// nerd font glyphs: octicons' filled sparkle marks whose figures these are, a clock the countdown
+const USAGE_MARK: &str = "\u{f51b}";
+const RESET_MARK: &str = "\u{f017}";
+
+fn usage_window_label(label: &str) -> String {
+    match label {
+        "session" => "5h".to_owned(),
+        "weekly_all" => "week".to_owned(),
+        // nothing else on the bar is capitalised, and one capital among figures reads as emphasis
+        other => other.to_lowercase(),
+    }
+}
+
+fn resets_in(resets_at: i64, now: u64) -> Option<u64> {
+    u64::try_from(resets_at.checked_sub(i64::try_from(now).ok()?)?).ok()
+}
+
+// minutes while it is worth waiting out, whole hours after; days would be a second unit to read
+fn reset_label(left: u64) -> String {
+    if left >= 3600 {
+        format!("{}h", left / 3600)
+    } else {
+        format!("{}m", left / 60)
+    }
+}
+
+// seconds until `reset_label(left)` would read differently
+fn reset_label_changes_in(left: u64) -> u64 {
+    left % if left >= 3600 { 3600 } else { 60 } + 1
+}
+
+// grouped on the countdown as written: the endpoint stamps windows that reset together apart
+fn usage_groups(
+    windows: &[ClientShellUsageWindow],
+    now: u64,
+) -> Vec<(Vec<&ClientShellUsageWindow>, Option<String>)> {
+    let mut groups: Vec<(Vec<&ClientShellUsageWindow>, Option<String>)> = Vec::new();
+    for window in windows {
+        let reset = window
+            .resets_at
+            .and_then(|at| resets_in(at, now))
+            .map(reset_label);
+        match groups
+            .last_mut()
+            // an absent reset is not a time two windows can have in common
+            .filter(|(_, last)| reset.is_some() && *last == reset)
+        {
+            Some((group, _)) => group.push(window),
+            None => groups.push((vec![window], reset)),
+        }
+    }
+    groups
+}
+
+// three figures: nobody acts on 5.81B against 5.82B, and the digits would cost a tab its place
+fn compact_tokens(tokens: u64) -> String {
+    match tokens {
+        ..1_000 => tokens.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", tokens as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1}M", tokens as f64 / 1e6),
+        _ => format!("{:.1}B", tokens as f64 / 1e9),
+    }
+}
+
+// quiet until nearly spent: a figure loud at 3% teaches you to stop reading it
+fn usage_percent_color(percent: u8, palette: &Palette) -> ratatui::style::Color {
+    match percent {
+        90.. => palette.red,
+        75..=89 => palette.peach,
+        _ => palette.overlay0,
+    }
+}
+
+fn render_claude_usage(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    palette: &Palette,
+    hits: &mut ShellHitMap,
+) {
+    let Some(usage) = snapshot
+        .claude_usage
+        .as_ref()
+        .filter(|usage| !usage.windows.is_empty())
+    else {
+        return;
+    };
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return;
+    };
+    let now = now.as_secs();
+    let quiet = Style::default().fg(palette.overlay0);
+    let divider = Style::default().fg(palette.surface1);
+    // the brand's colour is what makes a mark this thin read as whose figures these are
+    let mut segments = vec![(format!("{USAGE_MARK} "), Style::default().fg(palette.peach))];
+    for (index, (group, reset)) in usage_groups(&usage.windows, now).into_iter().enumerate() {
+        if index > 0 {
+            segments.push((" │ ".to_owned(), divider));
+        }
+        for (position, window) in group.into_iter().enumerate() {
+            if position > 0 {
+                segments.push((", ".to_owned(), quiet));
+            }
+            segments.push((format!("{} ", usage_window_label(&window.label)), quiet));
+            segments.push((
+                format!("{}%", window.percent),
+                Style::default().fg(usage_percent_color(window.percent, palette)),
+            ));
+        }
+        // on the windows' own comma, so it reads as one more fact about the group
+        if let Some(reset) = reset {
+            segments.push((format!(", {reset} {RESET_MARK}"), quiet));
+        }
+    }
+    // a rolling seven days rather than the endpoint's week, so it stands apart from `week`
+    if let Some(tokens) = usage.seven_day_tokens {
+        segments.push((" │ ".to_owned(), divider));
+        segments.push((format!("7d {}", compact_tokens(tokens)), quiet));
+    }
+
+    let width = segments.iter().fold(0u16, |width, (text, _)| {
+        width.saturating_add(display_width(text))
+    });
+    // the tabs own the bar: the figures take what is left and give way rather than push a tab off
+    let taken = hits
+        .tabs
+        .iter()
+        .map(|(rect, _)| *rect)
+        .chain([hits.new_tab, hits.tab_scroll_right])
+        .filter(|rect| rect.width > 0)
+        .map(|rect| rect.right())
+        .max()
+        .unwrap_or(area.x);
+    // one blank cell before the configured status, or before the edge when there is none
+    let right = tab_bar_status_area(snapshot, area)
+        .map_or(area.right(), |status| status.x)
+        .saturating_sub(1);
+    let Some(mut x) = right.checked_sub(width).filter(|x| *x > taken) else {
+        return;
+    };
+    for (text, style) in &segments {
+        let text_width = display_width(text);
+        put_text(buffer, x, area.y, text_width, text, *style);
+        x = x.saturating_add(text_width);
+    }
+    hits.claude_usage_repaint_at = usage
+        .windows
+        .iter()
+        .filter_map(|window| resets_in(window.resets_at?, now))
+        .map(reset_label_changes_in)
+        .min()
+        .map(|wait| {
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(now.saturating_add(wait))
+        });
 }
 
 fn tab_drop_indicator_x(
@@ -381,7 +539,24 @@ fn tab_label(tab: &ClientShellTab) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[path = "../tabs/tests/fork.rs"]
+    mod fork;
     use super::max_tab_scroll;
+    use super::{
+        compact_tokens, reset_label, reset_label_changes_in, resets_in, usage_groups,
+        usage_percent_color, usage_window_label, ClientShellUsageWindow,
+    };
+
+    // 2026-08-01T12:00:00Z; every helper below takes the clock as an argument
+    const NOON: u64 = 1_785_585_600;
+
+    fn window(label: &str, percent: u8, resets_at: Option<i64>) -> ClientShellUsageWindow {
+        ClientShellUsageWindow {
+            label: label.to_owned(),
+            percent,
+            resets_at,
+        }
+    }
 
     #[test]
     fn trailing_scroll_limit_accounts_for_full_widths_and_separators() {
