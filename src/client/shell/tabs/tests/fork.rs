@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn a_lone_numbered_tab_leaves_the_bar_to_the_plus() {
+    let mut projected = crate::client::shell::tests::snapshot();
+    let mut hits = ShellHitMap::default();
+
+    let row = render_bar(&projected, &mut hits, 30);
+
+    assert_eq!(row.trim(), "+", "bar row: {row:?}");
+    // no chip means no way to click one, so the hit area has to go with it
+    assert!(hits.tabs.is_empty());
+
+    // a name is different: you gave it one for a reason
+    projected.tabs[0].label = "logs".into();
+    projected.tabs[0].custom_label = true;
+    let mut hits = ShellHitMap::default();
+
+    assert!(render_bar(&projected, &mut hits, 30).contains("logs"));
+}
+
+// the inactive chip is the one that broke: muted ink with DIM on a surface the theme left unset
+#[test]
+fn every_tab_stays_legible_on_its_own_chip() {
+    const INK_FLOOR: f32 = 2.5;
+    const CHIP_FLOOR: f32 = 1.1;
+    let mut checked = 0;
+
+    for name in crate::config::THEME_NAMES {
+        let p = crate::app::state::Palette::from_name(name).expect("named theme resolves");
+        for custom_label in [true, false] {
+            for focused in [true, false] {
+                let style = tab_chip_style(focused, custom_label, tab_chip_bg(&p), &p);
+                let (Some(ink), Some(chip)) = (style.fg, style.bg) else {
+                    panic!("{name}: a tab always sets both colours");
+                };
+                assert!(!style.add_modifier.contains(Modifier::DIM));
+                if let Some(ratio) = crate::color::contrast_ratio(ink, chip) {
+                    checked += 1;
+                    assert!(
+                        ratio >= INK_FLOOR,
+                        "{name}: focused={focused} named={custom_label} label is {ratio:.2}:1"
+                    );
+                }
+                // without separation from the bar the tab has no edges and reads as loose text
+                if let Some(ratio) = crate::color::contrast_ratio(chip, p.panel_bg) {
+                    assert!(
+                        ratio >= CHIP_FLOOR,
+                        "{name}: chip on the bar is {ratio:.2}:1"
+                    );
+                }
+            }
+        }
+    }
+
+    assert!(checked > 50, "only {checked} pairs were resolvable");
+}
+
+#[test]
 fn a_reset_is_worded_at_the_precision_the_wait_deserves() {
     assert_eq!(reset_label(22 * 60), "22m");
     assert_eq!(reset_label(0), "0m");
