@@ -276,6 +276,13 @@ fn restore_with_imports_and_failures(
         }
         matches
     });
+    // a hidden space keeps its id for its way back, so no space restored or opened later may take it
+    crate::workspace::reserve_public_workspace_ids(
+        snapshot
+            .hidden_spaces
+            .iter()
+            .map(|hidden| hidden.id.as_str()),
+    );
     let mut workspaces = Vec::new();
     let mut terminals = HashMap::new();
     let mut terminal_runtimes = HashMap::new();
@@ -1024,6 +1031,7 @@ fn collect_ids_inner(node: &Node, ids: &mut Vec<PaneId>) {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
 
     fn test_session_path(name: &str) -> String {
@@ -1489,7 +1497,8 @@ mod tests {
                 Arc::new(RenderSignal::new()),
             );
             let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
-            let captured = crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+            let captured =
+                crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0, Vec::new());
             assert_eq!(
                 captured.workspaces.len(),
                 2,
@@ -1580,6 +1589,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1681,6 +1691,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1792,6 +1803,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -1905,6 +1917,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Vec::new(),
         };
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2007,7 +2020,8 @@ mod tests {
             );
             assert_eq!(terminal.state, state_before_handoff);
             let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
-            let snapshot = crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+            let snapshot =
+                crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0, Vec::new());
             let pane_id = workspaces[0].tabs[0].panes.keys().next().copied().unwrap();
             let runtime = runtimes.values().next().unwrap();
             runtime
@@ -2246,6 +2260,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Vec::new(),
         };
         history.layout_fingerprint = super::super::snapshot::layout_fingerprint(&snapshot);
         (snapshot, history)

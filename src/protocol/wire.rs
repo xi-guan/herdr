@@ -955,9 +955,19 @@ pub struct ClientShellSnapshot {
     // optional so the frozen v1 snapshot and servers without it still decode
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_usage: Option<ClientShellClaudeUsage>,
+    // optional like claude_usage: the frozen v1 snapshot and servers without hiding still decode
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_workspaces: Vec<ClientShellHiddenWorkspace>,
     /// the part of this client's pane surface the endpoint left free for the client's own chrome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_reservation: Option<SurfaceRect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShellHiddenWorkspace {
+    pub workspace_id: String,
+    pub label: String,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2891,6 +2901,11 @@ mod tests {
                 }],
                 seven_day_tokens: Some(31_000_000),
             }),
+            hidden_workspaces: vec![ClientShellHiddenWorkspace {
+                workspace_id: "w9".into(),
+                label: "away".into(),
+                cwd: "/repo/away".into(),
+            }],
             surface_reservation: Some(SurfaceRect {
                 x: 40,
                 y: 0,

@@ -254,7 +254,7 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
         "switch",
         "close",
         "agents",
-        "spaces",
+        "ws",
         "+ new workspace",
         "tabs",
         "+ new tab",

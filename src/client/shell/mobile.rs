@@ -744,7 +744,7 @@ fn mobile_items(
         }
     }
 
-    items.push(MobileItem::section("spaces", palette));
+    items.push(MobileItem::section("ws", palette));
     items.push(MobileItem::action(
         "  + new workspace",
         ClientMobileTarget::NewWorkspace,

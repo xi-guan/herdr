@@ -68,6 +68,7 @@ fn test_snapshot(boot_id: &str, revision: u64) -> crate::protocol::ClientShellSn
         agents: Vec::new(),
         commands: Vec::new(),
         claude_usage: None,
+        hidden_workspaces: Vec::new(),
         surface_reservation: None,
     }
 }
@@ -436,6 +437,7 @@ fn activation_requires_an_exact_snapshot_surface_revision_pair() {
         agents: Vec::new(),
         commands: Vec::new(),
         claude_usage: None,
+        hidden_workspaces: Vec::new(),
         surface_reservation: None,
     };
     assert_eq!(

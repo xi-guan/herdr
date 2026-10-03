@@ -255,6 +255,16 @@ pub(super) fn snapshot_with_completions(
             .collect(),
         seven_day_tokens: app.state.claude_seven_day_tokens,
     });
+    let hidden_workspaces = app
+        .state
+        .hidden_spaces
+        .iter()
+        .map(|hidden| protocol::ClientShellHiddenWorkspace {
+            workspace_id: hidden.id.clone(),
+            label: hidden.display_label().to_owned(),
+            cwd: hidden.cwd.display().to_string(),
+        })
+        .collect();
 
     let shell = protocol::ClientShellSnapshot {
         boot_id: boot_id.to_owned(),
@@ -281,6 +291,7 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
         claude_usage,
+        hidden_workspaces,
         // per connection: the render pass fills it from that client's own surface
         surface_reservation: None,
     };

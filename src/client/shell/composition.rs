@@ -81,6 +81,9 @@ impl ClientShellState {
             navigating: self.mode == ClientShellMode::Navigate,
             sidebar_view: self.sidebar_view,
             pending_tree_reveal: &mut self.pending_tree_reveal,
+            selected_hidden_workspace: self.selected_hidden_workspace.as_deref(),
+            hidden_query: &self.hidden_query,
+            hidden_search_focused: self.hidden_search_focused,
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -259,6 +262,9 @@ impl ClientShellState {
                 navigating: self.mode == ClientShellMode::Navigate,
                 sidebar_view: self.sidebar_view,
                 pending_tree_reveal: &mut self.pending_tree_reveal,
+                selected_hidden_workspace: self.selected_hidden_workspace.as_deref(),
+                hidden_query: &self.hidden_query,
+                hidden_search_focused: self.hidden_search_focused,
             },
         );
         self.hits.panes = surface
@@ -672,6 +678,10 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
+        }
+        // the search holds the keys, so the caret leaves the pane for it
+        if self.hidden_search_focused {
+            frame.cursor = self.hits.hidden_search_cursor.clone();
         }
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;

@@ -26,6 +26,30 @@ pub struct SessionSnapshot {
     pub sidebar_section_split: Option<f32>,
     #[serde(default)]
     pub collapsed_space_keys: std::collections::HashSet<String>,
+    /// spaces put away rather than closed, newest first
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_spaces: Vec<HiddenSpaceSnapshot>,
+}
+
+/// a space the user put away: enough to open it again, nothing else
+#[derive(Serialize, Deserialize, Clone)]
+pub struct HiddenSpaceSnapshot {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub cwd: PathBuf,
+    /// a file from before hidden spaces kept their agents has none
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<HiddenAgentSnapshot>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct HiddenAgentSnapshot {
+    pub agent: String,
+    pub cwd: PathBuf,
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::agent_resume::AgentSessionRef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +223,8 @@ struct RawSessionSnapshot {
     sidebar_section_split: Option<f32>,
     #[serde(default)]
     collapsed_space_keys: std::collections::HashSet<String>,
+    #[serde(default)]
+    hidden_spaces: Vec<HiddenSpaceSnapshot>,
 }
 
 fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> {
@@ -214,6 +240,7 @@ fn migrate_snapshot(raw: RawSessionSnapshot) -> Result<SessionSnapshot, String> 
         sidebar_width: raw.sidebar_width,
         sidebar_section_split: raw.sidebar_section_split,
         collapsed_space_keys: raw.collapsed_space_keys,
+        hidden_spaces: raw.hidden_spaces,
     })
 }
 
@@ -273,6 +300,7 @@ pub fn capture(
     terminal_runtimes: &TerminalRuntimeRegistry,
     active: Option<usize>,
     selected: usize,
+    hidden_spaces: Vec<HiddenSpaceSnapshot>,
 ) -> SessionSnapshot {
     SessionSnapshot {
         version: SNAPSHOT_VERSION,
@@ -285,6 +313,7 @@ pub fn capture(
         sidebar_width: None,
         sidebar_section_split: None,
         collapsed_space_keys: std::collections::HashSet::new(),
+        hidden_spaces,
     }
 }
 
@@ -583,6 +612,7 @@ mod tests {
             terminal_runtimes,
             state.active,
             state.selected,
+            state.hidden_spaces_snapshot(),
         )
     }
 
@@ -670,6 +700,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            hidden_spaces: Vec::new(),
         };
         let json = serde_json::to_string(&snap).unwrap();
         let restored = parse_snapshot(&json).unwrap();
@@ -761,6 +792,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            hidden_spaces: Vec::new(),
             version: SNAPSHOT_VERSION,
         };
 
@@ -1464,6 +1496,7 @@ mod tests {
             sidebar_width: Some(26),
             sidebar_section_split: Some(0.5),
             collapsed_space_keys: std::collections::HashSet::new(),
+            hidden_spaces: Vec::new(),
         };
 
         let json = serde_json::to_string(&snap).unwrap();

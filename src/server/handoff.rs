@@ -544,6 +544,7 @@ pub(crate) fn log_import_result(panes: usize) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    mod fork;
     use super::*;
 
     fn empty_snapshot() -> crate::persist::SessionSnapshot {
@@ -555,6 +556,7 @@ mod tests {
             sidebar_width: None,
             sidebar_section_split: None,
             collapsed_space_keys: Default::default(),
+            hidden_spaces: Default::default(),
         }
     }
 

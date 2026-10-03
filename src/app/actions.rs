@@ -15,8 +15,8 @@ use crate::workspace::WorkspaceGitStatus;
 
 use super::api_helpers::pane_agent_status;
 use super::state::{
-    AgentNotificationDelivery, AppState, Mode, PaneFocusTarget, PendingAgentNotification,
-    ToastKind, ToastNotification, ToastTarget,
+    AgentNotificationDelivery, AppState, HiddenSpace, Mode, PaneFocusTarget,
+    PendingAgentNotification, ToastKind, ToastNotification, ToastTarget,
 };
 
 fn is_background_completion_transition(prev_state: AgentState, new_state: AgentState) -> bool {
@@ -715,6 +715,25 @@ impl AppState {
     pub fn close_selected_workspace(&mut self) {
         let close_indices = self.workspace_close_indices(self.selected);
         self.close_workspaces(close_indices);
+    }
+
+    /// newest first; hiding a space already remembered moves it to the front instead of listing it twice
+    pub(crate) fn remember_hidden_space(&mut self, hidden: HiddenSpace) {
+        self.hidden_spaces
+            .retain(|entry| entry.id != hidden.id && !entry.same_place(&hidden));
+        self.hidden_spaces.insert(0, hidden);
+        self.mark_session_dirty();
+    }
+
+    pub(crate) fn hidden_space(&self, id: &str) -> Option<&HiddenSpace> {
+        self.hidden_spaces.iter().find(|entry| entry.id == id)
+    }
+
+    pub(crate) fn forget_hidden_space(&mut self, id: &str) -> Option<HiddenSpace> {
+        let idx = self.hidden_spaces.iter().position(|entry| entry.id == id)?;
+        let removed = self.hidden_spaces.remove(idx);
+        self.mark_session_dirty();
+        Some(removed)
     }
 
     pub(crate) fn close_workspaces(&mut self, close_indices: Vec<usize>) {

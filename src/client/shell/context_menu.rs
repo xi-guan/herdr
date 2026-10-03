@@ -6,15 +6,18 @@ impl ClientContextMenuOverlay {
 
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
-            ClientContextMenuTarget::Workspace { is_git: false, .. } => {
-                vec![item("Rename", Action::Rename), item("Close", Action::Close)]
-            }
+            ClientContextMenuTarget::Workspace { is_git: false, .. } => vec![
+                item("Rename", Action::Rename),
+                item("Hide", Action::Hide),
+                item("Close", Action::Close),
+            ],
             ClientContextMenuTarget::Workspace {
                 is_linked_worktree: false,
                 has_worktree_children: false,
                 ..
             } => vec![
                 item("Rename", Action::Rename),
+                item("Hide", Action::Hide),
                 item("Close", Action::Close),
                 item("New worktree", Action::NewWorktree),
                 item("Open worktree...", Action::OpenWorktree),
@@ -24,6 +27,7 @@ impl ClientContextMenuOverlay {
                 ..
             } => vec![
                 item("Rename", Action::Rename),
+                item("Hide", Action::Hide),
                 item("Close", Action::Close),
                 item("Delete worktree checkout...", Action::RemoveWorktree),
             ],
@@ -34,6 +38,10 @@ impl ClientContextMenuOverlay {
                 ..
             } => vec![
                 item("Rename", Action::Rename),
+                item(
+                    if *close_group { "Hide group" } else { "Hide" },
+                    Action::Hide,
+                ),
                 item(
                     if *close_group { "Close group" } else { "Close" },
                     Action::Close,
@@ -78,6 +86,12 @@ impl ClientContextMenuOverlay {
                     item("Close pane", Action::ClosePane),
                 ]);
                 items
+            }
+            ClientContextMenuTarget::HiddenWorkspace { .. } => {
+                vec![
+                    item("Unhide", Action::Restore),
+                    item("Remove", Action::Remove),
+                ]
             }
         }
     }
@@ -215,8 +229,55 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::HiddenWorkspace { workspace_id } => match action {
+                ClientContextMenuAction::Restore => {
+                    self.restore_hidden_workspace(workspace_id, outcome);
+                }
+                ClientContextMenuAction::Remove => {
+                    self.push_endpoint_method(
+                        crate::api::schema::Method::WorkspaceRemoveHidden(
+                            crate::api::schema::WorkspaceTarget { workspace_id },
+                        ),
+                        outcome,
+                    );
+                }
+                _ => {}
+            },
         }
         outcome.repaint = true;
+    }
+
+    pub(super) fn restore_hidden_workspace(
+        &mut self,
+        workspace_id: String,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.push_endpoint_method_with_kind(
+            crate::api::schema::Method::WorkspaceUnhide(
+                crate::api::schema::WorkspaceUnhideParams {
+                    workspace_id: workspace_id.clone(),
+                    focus: true,
+                },
+            ),
+            PendingEndpointKind::WorkspaceRestore { workspace_id },
+            outcome,
+        );
+    }
+
+    /// a menu anchored on the click would cover the one-line row it came from, its only mark.
+    pub(super) fn open_hidden_workspace_context_menu(
+        &mut self,
+        workspace_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        self.selected_hidden_workspace = Some(workspace_id.clone());
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::HiddenWorkspace { workspace_id },
+            x,
+            y: y.saturating_add(1),
+            highlighted: 0,
+        }));
     }
 
     fn activate_workspace_context_action(
@@ -248,6 +309,7 @@ impl ClientShellState {
                     }));
                 }
             }
+            ClientContextMenuAction::Hide => self.request_workspace_hide(workspace_id, outcome),
             ClientContextMenuAction::Close => {
                 self.request_workspace_close(workspace_id, Some(close_group), outcome);
             }

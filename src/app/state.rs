@@ -888,6 +888,60 @@ pub(crate) struct PaneFocusTarget {
     pub pane_id: PaneId,
 }
 
+/// a space put away rather than closed: its panes and processes are gone, only what reopens it stays
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenSpace {
+    /// the workspace id it carried while it was open
+    pub id: String,
+    /// its custom name; None restores the auto name from `cwd`
+    pub label: Option<String>,
+    pub cwd: std::path::PathBuf,
+    /// the agents it was running, in layout order, so taking it back resumes their conversations
+    pub agents: Vec<HiddenAgent>,
+    // resolved once, so every client frame that projects it skips the git root walk
+    resolved_label: String,
+}
+
+/// an agent a hidden space was running: what resumes its conversation, and where
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenAgent {
+    pub agent: String,
+    pub cwd: std::path::PathBuf,
+    /// typed at a shell in `cwd`, as a restart's resume is
+    pub argv: Vec<String>,
+    /// the conversation it resumes, for a client that shows it
+    pub session: Option<crate::agent_resume::AgentSessionRef>,
+}
+
+impl HiddenSpace {
+    pub fn new(id: String, label: Option<String>, cwd: std::path::PathBuf) -> Self {
+        let resolved_label = label
+            .clone()
+            .unwrap_or_else(|| crate::workspace::derive_label_from_cwd(&cwd));
+        Self {
+            id,
+            label,
+            cwd,
+            agents: Vec::new(),
+            resolved_label,
+        }
+    }
+
+    pub fn with_agents(mut self, agents: Vec<HiddenAgent>) -> Self {
+        self.agents = agents;
+        self
+    }
+
+    /// the label the space carried while it was open
+    pub fn display_label(&self) -> &str {
+        &self.resolved_label
+    }
+
+    pub(crate) fn same_place(&self, other: &HiddenSpace) -> bool {
+        self.cwd == other.cwd && self.resolved_label == other.resolved_label
+    }
+}
+
 /// All application state — pure data, no channels or async runtime.
 /// Testable without PTYs or a tokio runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -913,6 +967,8 @@ pub struct AppState {
     /// their client-local sound config from disk.
     pub request_client_config_reload: bool,
     pub worktree_directory: std::path::PathBuf,
+    /// spaces put away, newest first; session data that comes back with the session
+    pub hidden_spaces: Vec<HiddenSpace>,
     /// Latest endpoint-owned release notes, cached outside render paths.
     pub latest_release_notes: Option<crate::release_notes::ReleaseNotes>,
     pub product_announcement: Option<ProductAnnouncementState>,
@@ -1012,6 +1068,56 @@ impl AppState {
 
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
+    }
+
+    pub(crate) fn hidden_spaces_snapshot(&self) -> Vec<crate::persist::HiddenSpaceSnapshot> {
+        self.hidden_spaces
+            .iter()
+            .map(|hidden| crate::persist::HiddenSpaceSnapshot {
+                id: hidden.id.clone(),
+                label: hidden.label.clone(),
+                cwd: hidden.cwd.clone(),
+                agents: hidden
+                    .agents
+                    .iter()
+                    .map(|agent| crate::persist::HiddenAgentSnapshot {
+                        agent: agent.agent.clone(),
+                        cwd: agent.cwd.clone(),
+                        argv: agent.argv.clone(),
+                        session: agent.session.clone(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn hidden_spaces_from_snapshot(
+        snapshot: &[crate::persist::HiddenSpaceSnapshot],
+    ) -> Vec<HiddenSpace> {
+        snapshot
+            .iter()
+            .map(|hidden| {
+                // the file is typed back into a shell, so it is held to what a reported resume is
+                let agents = hidden
+                    .agents
+                    .iter()
+                    .filter(|agent| crate::agent_resume::validate_resume_argv(&agent.argv).is_ok())
+                    .map(|agent| HiddenAgent {
+                        agent: agent.agent.clone(),
+                        cwd: agent.cwd.clone(),
+                        argv: agent.argv.clone(),
+                        session: agent.session.clone(),
+                    })
+                    .collect();
+                HiddenSpace::new(hidden.id.clone(), hidden.label.clone(), hidden.cwd.clone())
+                    .with_agents(agents)
+            })
+            .fold(Vec::new(), |mut kept: Vec<HiddenSpace>, hidden| {
+                if !kept.iter().any(|newer| newer.same_place(&hidden)) {
+                    kept.push(hidden);
+                }
+                kept
+            })
     }
 
     /// when the earliest hold runs out, so the loop repaints the border the moment it does.
@@ -1189,6 +1295,7 @@ impl AppState {
             should_quit: false,
             request_client_config_reload: false,
             worktree_directory: std::path::PathBuf::from("/tmp/herdr-worktrees"),
+            hidden_spaces: Vec::new(),
             latest_release_notes: None,
             product_announcement: None,
             view: ViewState {
@@ -1298,6 +1405,19 @@ impl AppState {
     }
 
     pub fn assert_invariants_for_test(&self) {
+        let mut hidden_ids = std::collections::HashSet::new();
+        for hidden in &self.hidden_spaces {
+            assert!(
+                hidden_ids.insert(hidden.id.as_str()),
+                "hidden space {} is listed more than once",
+                hidden.id
+            );
+            assert!(
+                !self.workspaces.iter().any(|ws| ws.id == hidden.id),
+                "hidden space {} shares its id with an open workspace",
+                hidden.id
+            );
+        }
         if self.workspaces.is_empty() {
             assert!(
                 self.active.is_none(),

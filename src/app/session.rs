@@ -38,7 +38,7 @@ impl App {
     }
 
     fn capture_session_save_job(&self) -> SessionSaveJob {
-        if self.state.workspaces.is_empty() {
+        if self.state.workspaces.is_empty() && self.state.hidden_spaces.is_empty() {
             SessionSaveJob::Clear
         } else {
             let snapshot = crate::persist::capture(
@@ -47,6 +47,7 @@ impl App {
                 &self.terminal_runtimes,
                 self.state.active,
                 self.state.selected,
+                self.state.hidden_spaces_snapshot(),
             );
             let history = self.persist_pane_history.then(|| {
                 crate::persist::capture_history(

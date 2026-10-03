@@ -1111,6 +1111,14 @@ impl App {
             Method::WorkspaceClose(target) => {
                 return self.handle_workspace_close(request.id, target);
             }
+            Method::WorkspaceHide(target) => return self.handle_workspace_hide(request.id, target),
+            Method::WorkspaceHiddenList(_) => return self.handle_workspace_hidden_list(request.id),
+            Method::WorkspaceUnhide(params) => {
+                return self.handle_workspace_unhide(request.id, params)
+            }
+            Method::WorkspaceRemoveHidden(target) => {
+                return self.handle_workspace_remove_hidden(request.id, target)
+            }
             Method::WorktreeList(_) | Method::WorktreeOpen(_) => {
                 return responses::encode_error(
                     request.id,

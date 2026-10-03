@@ -690,6 +690,19 @@ impl ClientShellState {
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        // a press on the hidden view's search gives it the keys; a press anywhere else takes them back
+        if matches!(mouse.kind, MouseEventKind::Down(_)) && self.overlay.is_none() {
+            let on_search = super::contains(self.hits.hidden_search, point);
+            if on_search && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.hidden_search_focused = true;
+                outcome.repaint = true;
+                return;
+            }
+            if self.hidden_search_focused && !on_search {
+                self.hidden_search_focused = false;
+                outcome.repaint = true;
+            }
+        }
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()
@@ -1842,6 +1855,17 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                if let Some(workspace_id) = self
+                    .hits
+                    .hidden_workspaces
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, workspace_id)| workspace_id.clone())
+                {
+                    self.open_hidden_workspace_context_menu(workspace_id, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -2041,6 +2065,18 @@ impl ClientShellState {
                         self.persist_chrome_preferences(outcome);
                         outcome.repaint = true;
                     }
+                    return;
+                }
+                // a left click only points at a put-away space; bringing one back takes the menu
+                if let Some(workspace_id) = self
+                    .hits
+                    .hidden_workspaces
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, workspace_id)| workspace_id.clone())
+                {
+                    self.selected_hidden_workspace = Some(workspace_id);
+                    outcome.repaint = true;
                     return;
                 }
                 if super::contains(self.hits.agent_sort_toggle, point) {

@@ -20,6 +20,35 @@ impl App {
         )
     }
 
+    /// newest first, as herdr's sidebar lists them
+    pub(super) fn handle_workspace_hidden_list(&mut self, id: String) -> String {
+        let workspaces = self
+            .state
+            .hidden_spaces
+            .iter()
+            .map(|hidden| crate::api::schema::HiddenWorkspaceInfo {
+                workspace_id: hidden.id.clone(),
+                label: hidden.display_label().to_string(),
+                cwd: hidden.cwd.display().to_string(),
+                agents: hidden
+                    .agents
+                    .iter()
+                    .map(|agent| crate::api::schema::HiddenAgentInfo {
+                        agent: agent.agent.clone(),
+                        cwd: agent.cwd.display().to_string(),
+                        session: agent.session.as_ref().map(|session| {
+                            crate::api::schema::HiddenAgentSessionInfo {
+                                kind: session.kind,
+                                value: session.value.clone(),
+                            }
+                        }),
+                    })
+                    .collect(),
+            })
+            .collect();
+        encode_success(id, ResponseResult::HiddenWorkspaceList { workspaces })
+    }
+
     pub(super) fn handle_workspace_get(&mut self, id: String, target: WorkspaceTarget) -> String {
         let Some(index) = self.parse_workspace_id(&target.workspace_id) else {
             return workspace_not_found(id, &target.workspace_id);
@@ -362,6 +391,205 @@ impl App {
         }
 
         encode_success(id, ResponseResult::Ok {})
+    }
+
+    /// close the workspace but remember its name and directory; a group parent hides the set close takes
+    pub(super) fn handle_workspace_hide(&mut self, id: String, target: WorkspaceTarget) -> String {
+        let Some(index) = self.parse_workspace_id(&target.workspace_id) else {
+            return workspace_not_found(id, &target.workspace_id);
+        };
+        if self.state.workspaces.get(index).is_none() {
+            return workspace_not_found(id, &target.workspace_id);
+        }
+
+        let close_indices = self.state.workspace_close_indices(index);
+        let hidden = close_indices
+            .iter()
+            .filter_map(|&idx| {
+                let cwd = self.seed_cwd_from_workspace(idx).or_else(|| {
+                    self.state
+                        .workspaces
+                        .get(idx)
+                        .map(|ws| ws.identity_cwd.clone())
+                })?;
+                let ws = self.state.workspaces.get(idx)?;
+                Some(
+                    crate::app::state::HiddenSpace::new(ws.id.clone(), ws.custom_name.clone(), cwd)
+                        .with_agents(self.resumable_agents(idx)),
+                )
+            })
+            .collect::<Vec<_>>();
+        // oldest first so the newest ends up at the front of the list
+        for entry in hidden {
+            self.state.remember_hidden_space(entry);
+        }
+
+        // hiding states its group intent by itself, so it closes exactly what it remembered
+        self.handle_workspace_close(
+            id,
+            WorkspaceCloseParams {
+                workspace_id: target.workspace_id,
+                close_group: close_indices.len() >= 2,
+            },
+        )
+    }
+
+    pub(super) fn handle_workspace_unhide(
+        &mut self,
+        id: String,
+        params: crate::api::schema::WorkspaceUnhideParams,
+    ) -> String {
+        let Some(hidden) = self.state.hidden_space(&params.workspace_id).cloned() else {
+            return encode_error(
+                id,
+                "hidden_workspace_not_found",
+                format!("hidden workspace {} not found", params.workspace_id),
+            );
+        };
+
+        let before = self.state.workspaces.len();
+        let response = self.handle_workspace_create(
+            id,
+            WorkspaceCreateParams {
+                source_workspace_id: None,
+                cwd: Some(hidden.cwd.display().to_string()),
+                focus: params.focus,
+                label: hidden.label.clone(),
+                env: Default::default(),
+                // a space taken back opens like any new one: as a pair, not the column its layout lost;
+                // one that ran agents gets a column per agent instead
+                second_column: hidden.agents.is_empty(),
+            },
+        );
+        // a space that failed to open is still hidden; only a real one replaces it
+        if self.state.workspaces.len() > before {
+            self.state.forget_hidden_space(&hidden.id);
+            self.resume_hidden_agents(self.state.workspaces.len() - 1, &hidden);
+        }
+        response
+    }
+
+    pub(super) fn handle_workspace_remove_hidden(
+        &mut self,
+        id: String,
+        target: WorkspaceTarget,
+    ) -> String {
+        if self
+            .state
+            .forget_hidden_space(&target.workspace_id)
+            .is_none()
+        {
+            return encode_error(
+                id,
+                "hidden_workspace_not_found",
+                format!("hidden workspace {} not found", target.workspace_id),
+            );
+        }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
+    /// Each agent in the space that can say how to resume its conversation, in layout order.
+    fn resumable_agents(&self, ws_idx: usize) -> Vec<crate::app::state::HiddenAgent> {
+        let Some(ws) = self.state.workspaces.get(ws_idx) else {
+            return Vec::new();
+        };
+        let mut agents = Vec::new();
+        for tab in &ws.tabs {
+            for pane_id in tab.layout.pane_ids() {
+                let Some(terminal) = tab
+                    .terminal_id(pane_id)
+                    .and_then(|id| self.state.terminals.get(id))
+                else {
+                    continue;
+                };
+                let Some(agent) = terminal.effective_agent_label() else {
+                    continue;
+                };
+                let session = crate::app::creation::terminal_agent_session_info(terminal);
+                let session_ref =
+                    session
+                        .as_ref()
+                        .map(|session| crate::agent_resume::AgentSessionRef {
+                            kind: session.kind,
+                            value: session.value.clone(),
+                        });
+                // the agent's own word on resuming wins, as it does on a restart
+                let argv = match (terminal.reported_resume(), &session, &session_ref) {
+                    (Some(resume), _, _) => Some(resume.argv.clone()),
+                    (None, Some(session), Some(session_ref)) => {
+                        crate::agent_resume::plan(&session.source, &session.agent, session_ref)
+                            .map(|plan| plan.argv)
+                    }
+                    _ => None,
+                };
+                let (Some(argv), Some(cwd)) = (
+                    argv,
+                    tab.cwd_for_pane(pane_id, &self.state.terminals, &self.terminal_runtimes),
+                ) else {
+                    continue;
+                };
+                agents.push(crate::app::state::HiddenAgent {
+                    agent: agent.to_string(),
+                    cwd,
+                    argv,
+                    session: session_ref,
+                });
+            }
+        }
+        agents
+    }
+
+    /// One pane per agent in the directory it ran in, its resume command typed at the shell as a restart's is.
+    fn resume_hidden_agents(&mut self, ws_idx: usize, hidden: &crate::app::state::HiddenSpace) {
+        let Some(root) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.first())
+            .map(|tab| tab.root_pane)
+        else {
+            return;
+        };
+        let mut last = root;
+        for (index, agent) in hidden.agents.iter().enumerate() {
+            // the root pane opened in the space's directory, so only an agent that ran there takes it
+            let pane = if index == 0 && agent.cwd == hidden.cwd {
+                Some(root)
+            } else {
+                self.open_column_beside(ws_idx, last, agent.cwd.clone())
+            };
+            let Some(pane) = pane else {
+                continue;
+            };
+            last = pane;
+            let runtime = self
+                .state
+                .workspaces
+                .get(ws_idx)
+                .and_then(|ws| ws.terminal_id(pane))
+                .and_then(|id| self.terminal_runtimes.get(id));
+            let (Some(runtime), Some(mut command)) = (
+                runtime,
+                crate::app::agent_resume::shell_command_from_argv(&agent.argv),
+            ) else {
+                continue;
+            };
+            command.push('\r');
+            if let Err(err) = runtime.try_send_bytes(bytes::Bytes::from(command)) {
+                tracing::warn!(agent = %agent.agent, err = %err, "failed to type a hidden agent's resume command");
+            }
+        }
+        // a lone column leaves a centred sidebar no seam, so it gets the shell a new space opens with
+        let lone_column = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.tabs.first())
+            .is_some_and(|tab| tab.layout.pane_ids().len() < 2);
+        if lone_column {
+            self.open_column_beside(ws_idx, last, hidden.cwd.clone());
+        }
+        self.schedule_session_save();
     }
 
     fn workspace_list_info(&self) -> Vec<crate::api::schema::WorkspaceInfo> {
