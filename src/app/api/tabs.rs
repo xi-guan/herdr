@@ -155,7 +155,8 @@ impl App {
         else {
             return tab_not_found(id, &params.tab_id);
         };
-        tab.set_custom_name(params.label.clone());
+        // renaming a tab to its own ordinal is the only way back to an auto-named tab
+        tab.custom_name = (params.label != (tab_idx + 1).to_string()).then(|| params.label.clone());
         crate::logging::tab_renamed(&workspace_id, &tab_id);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {
@@ -320,6 +321,7 @@ fn tab_not_found(id: String, tab_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::super::test_support::{exiting_test_command, shutdown_test_runtimes};
     use super::*;
     use crate::{
