@@ -3504,6 +3504,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(config_home);
     }
 
+    #[test]
+    fn hidden_spaces_survive_a_save_with_no_open_workspace() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let config_home = unique_temp_path("hidden-spaces-no-open-workspace");
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::remove_var(crate::session::SESSION_ENV_VAR);
+
+        let mut app = test_app();
+        app.policy.persist_session = true;
+        app.state
+            .remember_hidden_space(crate::app::state::HiddenSpace::new(
+                "w1".into(),
+                Some("away".into()),
+                std::env::temp_dir(),
+            ));
+        assert!(app.state.workspaces.is_empty());
+
+        app.save_session_now();
+
+        let snapshot = crate::persist::load().expect("hidden spaces should keep the session");
+        assert!(snapshot.workspaces.is_empty());
+        assert_eq!(snapshot.hidden_spaces.len(), 1);
+
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let _ = std::fs::remove_dir_all(config_home);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn server_hangup_preserves_unsignaled_pane_exit_checkpoint() {
