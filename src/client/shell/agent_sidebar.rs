@@ -49,42 +49,183 @@ pub(super) fn ordered_agent_pane_ids(
         .collect()
 }
 
-pub(super) fn render_agent_panel(
+/// the single-machine agents view: the sort control on its own row, the list under it.
+pub(super) fn render_local_agents_view(
     buffer: &mut Buffer,
-    area: Rect,
+    content: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    spinner_frame: u64,
     hits: &mut ShellHitMap,
 ) {
-    if !render_agent_panel_header(
-        buffer,
-        area,
-        snapshot.agent_view_label.as_deref(),
-        config,
-        hits,
-    ) {
+    if content.height < 3 {
         return;
     }
+    let agent_view_label = snapshot.agent_view_label.as_deref();
+    // the order label lives in the footer, so the header is the tabs and the rule the spaces tree draws
+    super::sidebar_tree::space_rule(
+        buffer,
+        content.x,
+        content.y + 1,
+        content.width,
+        &config.palette,
+    );
 
+    // the list stops above the footer row the spaces view shares
+    let list_area = Rect::new(
+        content.x,
+        content.y,
+        content.width,
+        content.height.saturating_sub(1),
+    );
     let rows = agent_rows(snapshot, config, None);
     render_agent_list(
         buffer,
-        area,
+        list_area,
+        2,
         &rows,
-        snapshot
-            .agent_view_label
-            .as_ref()
-            .map(|_| " no matching agents"),
+        agent_view_label.map(|_| " no matching agents"),
         config,
         agent_scroll,
         hits,
         |row| row.rows.len(),
         |buffer, rect, row, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+            render_local_agent_row(buffer, rect, row, config, spinner_frame, hits);
         },
     );
+}
+
+/// the agents view's order, or the filter naming it, ending one blank short of the collapse toggle.
+/// `reserved` is what the footer's own controls hold at its start; the label's left edge comes back.
+pub(super) fn render_order_label(
+    buffer: &mut Buffer,
+    footer: Rect,
+    reserved: u16,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) -> u16 {
+    let agent_view_label = snapshot.agent_view_label.as_deref();
+    let label = agent_view_label.unwrap_or(match config.agent_panel_sort {
+        crate::config::AgentPanelSortConfig::Spaces => "grouped",
+        crate::config::AgentPanelSortConfig::Priority => "priority",
+    });
+    let label = crate::ui::truncate_end(
+        label,
+        footer.width.saturating_sub(reserved.saturating_add(1)) as usize,
+    );
+    let width = display_width(&label) as u16;
+    if width == 0 {
+        hits.agent_sort_toggle = Rect::default();
+        return footer.right();
+    }
+    let label_rect = Rect::new(
+        footer.right().saturating_sub(width.saturating_add(1)),
+        footer.y,
+        width,
+        1,
+    );
+    put_text(
+        buffer,
+        label_rect.x,
+        label_rect.y,
+        label_rect.width,
+        &label,
+        Style::default()
+            .fg(if agent_view_label.is_some() {
+                config.palette.accent
+            } else {
+                config.palette.overlay0
+            })
+            .add_modifier(Modifier::BOLD),
+    );
+    hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
+        label_rect
+    } else {
+        Rect::default()
+    };
+    label_rect.x
+}
+
+fn render_local_agent_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    row: &AgentRow,
+    config: &ClientShellConfig,
+    spinner_frame: u64,
+    hits: &mut ShellHitMap,
+) {
+    let palette = &config.palette;
+    let row_style = if row.focused {
+        // the tier the tree gives the focused agent row
+        Style::default().bg(palette.active_row_bg)
+    } else {
+        Style::default()
+    };
+    let name_style = Style::default()
+        .fg(if row.focused {
+            palette.text
+        } else {
+            palette.subtext0
+        })
+        .add_modifier(Modifier::BOLD);
+    let label_color = status_text_color(row.status, palette);
+    let status_style = if row.focused {
+        Style::default().fg(label_color)
+    } else {
+        Style::default().fg(label_color).add_modifier(Modifier::DIM)
+    };
+    let agent_style = Style::default()
+        .fg(palette.overlay0)
+        .add_modifier(Modifier::DIM);
+    let icon = (
+        agent_status_glyph(row.status, config.status_indicators, spinner_frame),
+        Style::default().fg(status_color(row.status, palette)),
+    );
+    let styles = crate::ui::RowStyles {
+        state_text: status_style,
+        workspace: name_style,
+        agent: agent_style,
+        branch: Style::default().fg(palette.mauve),
+        secondary: agent_style,
+        custom: agent_style,
+        separator: Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::DIM),
+    };
+    for (index, tokens) in row.rows.iter().take(rect.height as usize).enumerate() {
+        let indent: u16 = if index == 0 { 1 } else { 3 };
+        let y = rect.y + index as u16;
+        let styled = crate::ui::styled_token_spans(
+            tokens,
+            icon,
+            styles,
+            palette,
+            rect.width.saturating_sub(indent) as usize,
+            crate::ui::sidebar_separator_tree,
+        );
+        if let Some(column) = styled
+            .state_icon_column
+            .filter(|_| status_turns(row.status, config.status_indicators))
+        {
+            let x = rect.x.saturating_add(indent).saturating_add(column);
+            if x < rect.right() {
+                hits.spinner_cells.push(super::spinner::SpinnerCell {
+                    x,
+                    y,
+                    glyph: super::spinner::SpinnerGlyph::Single,
+                    cell: None,
+                });
+            }
+        }
+        let mut spans = vec![ratatui::text::Span::raw(" ".repeat(indent as usize))];
+        spans.extend(styled.spans);
+        Paragraph::new(Line::from(spans))
+            .style(row_style)
+            .render(Rect::new(rect.x, y, rect.width, 1), buffer);
+    }
 }
 
 pub(super) fn render_agent_panel_header(
@@ -154,6 +295,7 @@ pub(super) fn render_agent_panel_header(
 pub(super) fn render_agent_list<T>(
     buffer: &mut Buffer,
     area: Rect,
+    header_rows: u16,
     rows: &[T],
     empty_message: Option<&str>,
     config: &ClientShellConfig,
@@ -164,9 +306,9 @@ pub(super) fn render_agent_list<T>(
 ) {
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(3),
+        area.y.saturating_add(header_rows),
         area.width,
-        area.height.saturating_sub(3),
+        area.height.saturating_sub(header_rows),
     );
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {
@@ -241,7 +383,16 @@ pub(super) fn agent_rows(
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
+        .filter_map(|pane_id| match machine {
+            Some(_) => agent_row(snapshot, &pane_id, config, machine),
+            None => resolve_agent_row(
+                snapshot,
+                &pane_id,
+                config,
+                None,
+                crate::ui::sidebar_local_agent_rows,
+            ),
+        })
         .collect()
 }
 
@@ -250,6 +401,28 @@ pub(super) fn agent_row(
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+) -> Option<AgentRow> {
+    resolve_agent_row(
+        snapshot,
+        pane_id,
+        config,
+        machine,
+        crate::ui::sidebar_agent_rows,
+    )
+}
+
+type AgentRowResolver = fn(
+    &crate::config::AgentsSidebarConfig,
+    crate::ui::AgentTokenContext<'_>,
+    &str,
+) -> Vec<Vec<crate::ui::ResolvedToken>>;
+
+fn resolve_agent_row(
+    snapshot: &ClientShellSnapshot,
+    pane_id: &str,
+    config: &ClientShellConfig,
+    machine: Option<&str>,
+    resolve: AgentRowResolver,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -292,7 +465,7 @@ pub(super) fn agent_row(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
-    let rows = crate::ui::sidebar_agent_rows(
+    let rows = resolve(
         &config.agents,
         crate::ui::AgentTokenContext {
             machine,
@@ -385,7 +558,7 @@ fn display_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
-fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str {
+pub(super) fn sidebar_status_text(status: crate::api::schema::AgentStatus) -> &'static str {
     use crate::api::schema::AgentStatus;
     match status {
         AgentStatus::Blocked => "blocked",
