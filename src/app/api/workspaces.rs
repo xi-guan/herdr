@@ -65,7 +65,12 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
-        match self.create_workspace_with_launch_env(cwd, params.focus, extra_env) {
+        match self.create_workspace_with_launch_env(
+            cwd,
+            params.focus,
+            extra_env,
+            params.second_column,
+        ) {
             Ok(index) => {
                 if let Some(label) = params.label {
                     if let Some(workspace) = self.state.workspaces.get_mut(index) {
@@ -379,12 +384,36 @@ fn workspace_not_found(id: String, workspace_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::{
         api::schema::{ErrorResponse, SuccessResponse},
         config::Config,
         workspace::Workspace,
     };
+
+    fn app_for_create_tests() -> App {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.default_shell = super::super::test_support::exiting_test_command().into();
+        app.state.shell_mode = crate::config::ShellModeConfig::NonLogin;
+        app
+    }
+
+    fn created_pane_rects(app: &App) -> Vec<ratatui::layout::Rect> {
+        let tab = &app.state.workspaces[0].tabs[0];
+        tab.layout
+            .panes(ratatui::layout::Rect::new(0, 0, 100, 20))
+            .into_iter()
+            .map(|info| info.rect)
+            .collect()
+    }
 
     // `new_cwd = follow` must anchor on the focused pane for every creation
     // surface. Splits and tabs already do; a new workspace must follow the
@@ -448,6 +477,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                second_column: false,
             },
         );
 
@@ -509,6 +539,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                second_column: false,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -529,6 +560,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                second_column: false,
             },
         );
         let error: ErrorResponse = serde_json::from_str(&invalid).unwrap();
@@ -542,6 +574,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                second_column: false,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&captured).unwrap();
