@@ -2,6 +2,8 @@
 
 #![cfg(unix)]
 
+#[path = "client_mode/fork.rs"]
+mod fork;
 pub mod support;
 #[path = "support/terminal_screen.rs"]
 mod terminal_screen;

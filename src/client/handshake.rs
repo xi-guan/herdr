@@ -239,6 +239,10 @@ pub(super) fn do_handshake(
     let welcome = read_handshake_response(stream, read_timeout, stopped)?;
 
     if endpoint_shell {
+        // a server mid-handoff answers with its shutdown reason, which is worth retrying
+        if let ServerMessage::ServerShutdown { reason } = welcome {
+            return Err(ClientError::ServerShutdown { reason });
+        }
         let ServerMessage::EndpointControl { kind, data } = welcome else {
             return Err(ClientError::Protocol(protocol::FramingError::Io(
                 io::Error::new(
@@ -311,6 +315,7 @@ pub(super) fn do_handshake(
 
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
 
     fn stream_pair() -> (LocalStream, LocalStream) {
