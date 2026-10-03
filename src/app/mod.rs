@@ -14,7 +14,7 @@ mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
-pub(crate) use api_helpers::limit_snapshot_lines;
+pub(crate) use api_helpers::{limit_snapshot_lines, pane_agent_status};
 mod creation;
 mod custom_commands;
 mod git_refresh;
@@ -545,6 +545,7 @@ impl App {
             config_diagnostic,
             toast: None,
             pending_agent_notifications: std::collections::HashMap::new(),
+            acknowledged_at: std::collections::HashMap::new(),
             outer_terminal_focus: None,
             prefix_keys,
             headless_size: config.headless_size(),
@@ -1084,6 +1085,7 @@ impl App {
 }
 #[cfg(test)]
 mod tests {
+    mod fork;
     use super::*;
     use crate::config::Config;
     use crate::detect::{Agent, AgentState};

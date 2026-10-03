@@ -1,3 +1,5 @@
+mod fork;
+
 use super::*;
 
 mod event_fairness;
