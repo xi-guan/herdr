@@ -4459,6 +4459,104 @@ fn terminal_attach_disconnect_restores_client_shell_pane_size() {
     rt.shutdown_timeout(Duration::from_millis(100));
 }
 
+fn with_client_shell_and_attached_pane(
+    test: impl FnOnce(&mut HeadlessServer, crate::terminal::TerminalId, String, (u16, u16)),
+) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let _runtime_guard = rt.enter();
+    let mut server = test_headless_server();
+    let mut workspace = crate::workspace::Workspace::test_new("test");
+    let second_tab = workspace.test_add_tab(Some("second"));
+    let pane_id = workspace.tabs[0].root_pane;
+    let terminal_id = workspace.terminal_id(pane_id).expect("terminal id").clone();
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    let second_tab_id = server
+        .app
+        .public_tab_id(0, second_tab)
+        .expect("second tab id");
+    server.app.terminal_runtimes.insert(
+        terminal_id.clone(),
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b""),
+    );
+    server.clients.insert(
+        1,
+        ClientConnection::new(
+            (120, 40),
+            crate::kitty_graphics::HostCellSize::default(),
+            1,
+            RenderEncoding::SemanticFrame,
+            None,
+        ),
+    );
+    server.foreground_client_id = Some(1);
+    server.sync_foreground_client_state();
+    server.reconcile_client_shell_locations();
+    assert!(server.claim_unowned_shell_tab_geometry(1, true));
+    let shell_size = attached_pane_size(&server, &terminal_id);
+    assert_ne!(shell_size, (30, 100));
+
+    connect_pending_terminal_client(&mut server, 2);
+    assert!(
+        server.handle_server_event(ServerEvent::ClientAttachTerminal {
+            client_id: 2,
+            terminal_id: terminal_id.to_string(),
+            takeover: false,
+        })
+    );
+    assert!(attached_pane_locked(&server, &terminal_id));
+    assert_eq!(attached_pane_size(&server, &terminal_id), (30, 100));
+
+    test(&mut server, terminal_id, second_tab_id, shell_size);
+
+    drop(server);
+    drop(_runtime_guard);
+    rt.shutdown_timeout(Duration::from_millis(100));
+}
+
+fn attached_pane_size(
+    server: &HeadlessServer,
+    terminal_id: &crate::terminal::TerminalId,
+) -> (u16, u16) {
+    server
+        .app
+        .terminal_runtimes
+        .get(terminal_id)
+        .expect("runtime")
+        .current_size()
+}
+
+fn attached_pane_locked(
+    server: &HeadlessServer,
+    terminal_id: &crate::terminal::TerminalId,
+) -> bool {
+    server
+        .app
+        .state
+        .direct_attach_resize_locks
+        .contains(terminal_id)
+}
+
+fn send_focus(server: &mut HeadlessServer, client_id: u64, focused: bool) -> bool {
+    server.handle_server_event(ServerEvent::ClientShellFocus { client_id, focused })
+}
+
+fn resize_attach_client(server: &mut HeadlessServer, client_id: u64, cols: u16, rows: u16) {
+    assert!(server.handle_server_event(ServerEvent::ClientResize {
+        client_id,
+        cols,
+        rows,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    }));
+}
+
 #[cfg(unix)]
 #[test]
 fn backpressured_observer_skips_runtime_access_and_recovers_without_new_output() {
@@ -6332,7 +6430,7 @@ async fn headless_scheduled_tasks_start_pending_agent_resume_without_foreground_
 
 #[test]
 fn terminal_attach_resize_uses_known_cell_geometry_without_pixel_mouse() {
-    with_terminal_session_test_server(|server, _other_terminal_id, terminal_id, _pane_id| {
+    with_terminal_session_test_server(|server, runtime_terminal_id, terminal_id, _pane_id| {
         let mut client = ClientConnection::new(
             (80, 24),
             crate::kitty_graphics::HostCellSize::default(),
@@ -6344,6 +6442,11 @@ fn terminal_attach_resize_uses_known_cell_geometry_without_pixel_mouse() {
             terminal_id: terminal_id.clone(),
         };
         server.clients.insert(1, client);
+        server
+            .app
+            .state
+            .direct_attach_resize_locks
+            .insert(runtime_terminal_id);
 
         assert!(server.handle_server_event(ServerEvent::ClientResize {
             client_id: 1,

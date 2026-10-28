@@ -157,3 +157,114 @@ async fn a_held_border_colour_runs_out_on_the_scheduled_pass() {
     );
     assert!(server.app.state.acknowledged_at.is_empty());
 }
+
+#[test]
+fn client_shell_focus_takes_attached_pane_on_its_tab() {
+    with_client_shell_and_attached_pane(|server, terminal_id, _second_tab_id, shell_size| {
+        assert!(send_focus(server, 1, true));
+
+        assert!(!attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
+    });
+}
+
+#[test]
+fn client_shell_focus_on_another_tab_keeps_attached_pane() {
+    with_client_shell_and_attached_pane(|server, terminal_id, second_tab_id, _shell_size| {
+        server.clients.insert(
+            3,
+            ClientConnection::new(
+                (90, 30),
+                crate::kitty_graphics::HostCellSize::default(),
+                3,
+                RenderEncoding::SemanticFrame,
+                None,
+            ),
+        );
+        server.reconcile_client_shell_locations();
+        assert!(server.focus_shell_client_on_tab(3, &second_tab_id));
+        assert!(send_focus(server, 3, true));
+        assert!(attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), (30, 100));
+
+        // still the pane tab's geometry controller, but no longer viewing it
+        assert!(server.focus_shell_client_on_tab(1, &second_tab_id));
+        assert!(send_focus(server, 1, true));
+        assert!(attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), (30, 100));
+    });
+}
+
+#[test]
+fn terminal_attach_focus_relocks_at_last_resize() {
+    with_client_shell_and_attached_pane(|server, terminal_id, _second_tab_id, shell_size| {
+        assert!(send_focus(server, 1, true));
+        resize_attach_client(server, 2, 90, 20);
+        assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
+
+        assert!(send_focus(server, 2, true));
+        assert!(attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), (20, 90));
+
+        assert!(!send_focus(server, 2, false));
+        assert!(attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), (20, 90));
+    });
+}
+
+#[test]
+fn terminal_attach_resize_waits_while_client_shell_holds_pane() {
+    with_client_shell_and_attached_pane(|server, terminal_id, _second_tab_id, shell_size| {
+        assert!(send_focus(server, 1, true));
+        resize_attach_client(server, 2, 90, 20);
+
+        assert!(!attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
+        assert_eq!(server.clients[&2].terminal_size, (90, 20));
+    });
+}
+
+#[test]
+fn client_shell_disconnect_relocks_attached_pane() {
+    with_client_shell_and_attached_pane(|server, terminal_id, _second_tab_id, _shell_size| {
+        assert!(send_focus(server, 1, true));
+        resize_attach_client(server, 2, 90, 20);
+
+        assert!(server.handle_server_event(ServerEvent::ClientDisconnected { client_id: 1 }));
+        assert!(attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), (20, 90));
+    });
+}
+
+#[test]
+fn terminal_observe_focus_leaves_attached_pane_alone() {
+    with_client_shell_and_attached_pane(|server, terminal_id, _second_tab_id, shell_size| {
+        connect_pending_terminal_client(server, 3);
+        assert!(
+            server.handle_server_event(ServerEvent::ClientObserveTerminal {
+                client_id: 3,
+                target: terminal_id.to_string(),
+            })
+        );
+        assert!(send_focus(server, 1, true));
+
+        assert!(!send_focus(server, 3, true));
+        assert!(!attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
+    });
+}
+
+#[test]
+fn focused_client_shell_switching_to_attached_tab_takes_pane() {
+    with_client_shell_and_attached_pane(|server, terminal_id, second_tab_id, shell_size| {
+        let first_tab_id = server.shell_tab_id_for_client(1).expect("first tab id");
+        assert!(server.focus_shell_client_on_tab(1, &second_tab_id));
+        assert!(send_focus(server, 1, true));
+        assert!(attached_pane_locked(server, &terminal_id));
+
+        assert!(server.focus_shell_client_on_tab(1, &first_tab_id));
+        assert!(server.claim_shell_tab_geometry(1, false));
+        assert!(!attached_pane_locked(server, &terminal_id));
+        assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
+    });
+}
