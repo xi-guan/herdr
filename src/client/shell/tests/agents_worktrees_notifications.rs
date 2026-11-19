@@ -1,3 +1,5 @@
+mod fork;
+
 use super::*;
 
 #[test]
