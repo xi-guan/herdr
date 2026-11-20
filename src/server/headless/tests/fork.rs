@@ -268,3 +268,84 @@ fn focused_client_shell_switching_to_attached_tab_takes_pane() {
         assert_eq!(attached_pane_size(server, &terminal_id), shell_size);
     });
 }
+
+#[test]
+fn focused_terminal_attach_reaches_its_finished_pane() {
+    with_terminal_attach_on_background_tab(|server, pane_id, terminal_id| {
+        server.app.state.toast_config.delay_seconds = 5;
+        finish_agent(server, pane_id, &terminal_id);
+        assert!(!pane_seen(server, pane_id));
+        assert!(server
+            .app
+            .state
+            .pending_agent_notifications
+            .contains_key(&pane_id));
+        let before = agent_status_events(server).len();
+
+        assert!(send_focus(server, 2, true));
+        assert!(pane_seen(server, pane_id));
+        assert!(server.app.state.acknowledged_at.contains_key(&terminal_id));
+        assert!(server.app.state.pending_agent_notifications.is_empty());
+        let public_pane_id = server
+            .app
+            .public_pane_id(0, pane_id)
+            .expect("public pane id");
+        assert_eq!(
+            agent_status_events(server)[before..],
+            [(public_pane_id, api::schema::AgentStatus::Idle)]
+        );
+
+        // coming back to a pane already reached has nothing new to announce
+        assert!(!send_focus(server, 2, false));
+        assert!(send_focus(server, 2, true));
+        assert_eq!(agent_status_events(server).len(), before + 1);
+    });
+}
+
+#[test]
+fn unfocused_terminal_attach_leaves_finished_pane_unseen() {
+    with_terminal_attach_on_background_tab(|server, pane_id, terminal_id| {
+        server.app.state.toast_config.delay_seconds = 5;
+        finish_agent(server, pane_id, &terminal_id);
+        assert!(!send_focus(server, 2, false));
+        assert!(!pane_seen(server, pane_id));
+
+        // a panel sent to the background stops watching before the agent finishes
+        assert!(send_focus(server, 2, true));
+        assert!(server.app.state.pending_agent_notifications.is_empty());
+        assert!(!send_focus(server, 2, false));
+        finish_agent(server, pane_id, &terminal_id);
+        assert!(!pane_seen(server, pane_id));
+        assert!(server
+            .app
+            .state
+            .pending_agent_notifications
+            .contains_key(&pane_id));
+    });
+}
+
+#[test]
+fn completion_watched_through_focused_terminal_attach_stays_seen() {
+    with_terminal_attach_on_background_tab(|server, pane_id, terminal_id| {
+        server.app.state.toast_config.delay_seconds = 5;
+        assert!(send_focus(server, 2, true));
+        finish_agent(server, pane_id, &terminal_id);
+
+        assert!(pane_seen(server, pane_id));
+        assert!(server.app.state.acknowledged_at.contains_key(&terminal_id));
+        assert!(server.app.state.toast.is_none());
+        assert!(server.app.state.pending_agent_notifications.is_empty());
+    });
+}
+
+#[test]
+fn completion_after_focused_terminal_attach_disconnects_is_unseen() {
+    with_terminal_attach_on_background_tab(|server, pane_id, terminal_id| {
+        assert!(send_focus(server, 2, true));
+        server.handle_server_event(ServerEvent::ClientDisconnected { client_id: 2 });
+        assert!(server.app.state.attach_watched_terminals.is_empty());
+
+        finish_agent(server, pane_id, &terminal_id);
+        assert!(!pane_seen(server, pane_id));
+    });
+}
