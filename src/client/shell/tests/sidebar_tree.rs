@@ -528,7 +528,7 @@ fn worktree_group_keeps_its_connectors_while_agent_rows_sit_flush_left() {
     assert!(rows[4].starts_with(" └─ – c2"), "rows: {rows:#?}");
     // agent rows carry neither, so every one of them starts in the same column
     for row in [&rows[1], &rows[3], &rows[5]] {
-        assert!(row.starts_with(" ┃ pi"), "rows: {rows:#?}");
+        assert!(row.starts_with(" ┃ π"), "rows: {rows:#?}");
     }
 }
 
@@ -619,7 +619,7 @@ fn default_agent_rows_remove_redundant_state_text() {
     let first = row_text(&frame, body.y, 25);
     let second = row_text(&frame, body.y + 1, 25);
     assert!(first.contains("one"));
-    assert_eq!(second, "   pi");
+    assert_eq!(second, "   π");
     assert!(!first.contains("working"));
     assert!(!second.contains("working"));
 
@@ -635,7 +635,7 @@ fn default_agent_rows_remove_redundant_state_text() {
 
     let agent = style_at(
         &frame,
-        find_symbol_x(&frame, body.y + 1, body.width, "p"),
+        find_symbol_x(&frame, body.y + 1, body.width, "π"),
         body.y + 1,
     );
     assert_eq!(agent.fg, Some(palette.overlay0));
@@ -669,25 +669,31 @@ fn default_agent_row_gap_packs_rendering_and_scroll_geometry() {
 
     assert_eq!(metrics.viewport_rows, 2);
     assert_eq!(metrics.max_offset_from_bottom, 0);
-    assert_eq!(row_text(&frame, body.y, body.width), " pi");
+    assert_eq!(row_text(&frame, body.y, body.width), " π");
     // claude is shortened to its initials on a row
     assert_eq!(row_text(&frame, body.y + 1, body.width), " cc");
 }
 
+/// the numbers hanging in the space number's column below it, top to bottom
+fn edge_ordinals(frame: &FrameData) -> Vec<&str> {
+    let space_y = (0..20)
+        .find(|y| row_text(frame, *y, 25).contains("one"))
+        .expect("space row");
+    let number_x = find_symbol_x(frame, space_y, 25, "①");
+    (space_y + 1..20)
+        .map(|y| symbol_at(frame, number_x, y))
+        .filter(|symbol| symbol.parse::<usize>().is_ok())
+        .collect()
+}
+
+/// an ordinal is a mark, not content, so it hangs at the edge in the space number's column
 #[test]
-fn identical_sibling_agent_rows_fall_back_to_ordinals() {
+fn identical_sibling_agent_rows_pin_ordinals_under_the_space_number() {
     let (_, frame) = compose_tree(colliding_siblings(), Config::default(), 20);
     let rendered = rendered(&frame, 20, 25);
 
-    let rows = rendered
-        .lines()
-        .filter(|line| line.contains("pi"))
-        .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 2, "rendered:\n{rendered}");
-    // the focused row keeps a selection rule in its last column, past the text
-    let tail = |row: &str| row.trim_end().trim_end_matches('┃').trim_end().to_string();
-    assert!(tail(rows[0]).ends_with("· 1"), "rendered:\n{rendered}");
-    assert!(tail(rows[1]).ends_with("· 2"), "rendered:\n{rendered}");
+    assert_eq!(edge_ordinals(&frame), ["1", "2"], "rendered:\n{rendered}");
+    assert!(!rendered.contains('·'), "rendered:\n{rendered}");
 }
 
 #[test]
@@ -701,7 +707,7 @@ fn identical_sibling_agent_rows_prefer_pane_labels_over_ordinals() {
 
     assert!(rendered.contains("api"), "rendered:\n{rendered}");
     assert!(rendered.contains("ui"), "rendered:\n{rendered}");
-    assert!(!rendered.contains("pi · 1"), "rendered:\n{rendered}");
+    assert!(edge_ordinals(&frame).is_empty(), "rendered:\n{rendered}");
 }
 
 #[test]
@@ -712,9 +718,8 @@ fn distinguishable_sibling_agent_rows_get_no_discriminator() {
     let rendered = rendered(&frame, 20, 25);
 
     assert!(rendered.contains("cc"), "rendered:\n{rendered}");
-    assert!(rendered.contains("pi"), "rendered:\n{rendered}");
-    assert!(!rendered.contains("pi · 1"), "rendered:\n{rendered}");
-    assert!(!rendered.contains("cc · 1"), "rendered:\n{rendered}");
+    assert!(rendered.contains("π"), "rendered:\n{rendered}");
+    assert!(edge_ordinals(&frame).is_empty(), "rendered:\n{rendered}");
 }
 
 #[test]
@@ -725,7 +730,7 @@ fn nested_agent_rows_print_the_space_name_once() {
     let rendered = rendered(&frame, 20, 25);
 
     assert_eq!(rendered.matches("one").count(), 1, "rendered:\n{rendered}");
-    assert_eq!(rendered.matches("pi").count(), 2, "rendered:\n{rendered}");
+    assert_eq!(rendered.matches("π").count(), 2, "rendered:\n{rendered}");
     // agent rows hang on indentation alone
     assert!(!rendered.contains("├"), "rendered:\n{rendered}");
     assert!(!rendered.contains("└"), "rendered:\n{rendered}");
@@ -753,7 +758,7 @@ fn worktree_child_agents_drop_a_branch_that_repeats_the_space_name() {
     assert!(parent_agent.contains("release"), "parent: {parent_agent:?}");
     let child_agent = row_text(&frame, rows[1].0.y, 30);
     assert!(!child_agent.contains("feat-x"), "child: {child_agent:?}");
-    assert!(child_agent.contains("pi"), "child: {child_agent:?}");
+    assert!(child_agent.contains("π"), "child: {child_agent:?}");
 }
 
 /// a space boundary separates unrelated work, so its rule outranks the one between agents
@@ -812,7 +817,7 @@ fn active_space_row_yields_its_fill_to_the_focused_agent_row() {
 
     let space = style_at(&frame, find_symbol_x(&frame, space_row, 25, "o"), space_row);
     assert_eq!(space.bg, Some(ratatui::style::Color::Reset));
-    let agent = style_at(&frame, find_symbol_x(&frame, agent_row, 25, "p"), agent_row);
+    let agent = style_at(&frame, find_symbol_x(&frame, agent_row, 25, "π"), agent_row);
     assert_eq!(agent.bg, Some(state.config.palette.active_row_bg));
 }
 

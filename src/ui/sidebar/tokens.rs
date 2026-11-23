@@ -73,8 +73,19 @@ fn agent_row_label(label: &str) -> &str {
     match label {
         "claude" => "cc",
         "codex" => "cx",
+        "pi" => "π",
         other => other,
     }
+}
+
+/// a title naming only the agent and its space, as an untitled pi's does, says nothing the tree lacks.
+fn title_only_repeats(title: &str, agent: Option<&str>, space: Option<&str>) -> bool {
+    // the space goes first, so an agent name inside it cannot split it
+    let rest = [space, agent, agent.map(agent_row_label)]
+        .into_iter()
+        .flatten()
+        .fold(title.to_owned(), |rest, known| rest.replace(known, ""));
+    !rest.chars().any(char::is_alphanumeric)
 }
 
 /// finding the real default branch would need a git read the render path cannot afford.
@@ -182,6 +193,11 @@ fn resolve_agent_rows(
                         .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
                     AgentSidebarToken::TerminalTitleStripped => context
                         .terminal_title_stripped
+                        .filter(|title| {
+                            nested.is_none_or(|parent| {
+                                !title_only_repeats(title, context.agent_label, parent.space_label)
+                            })
+                        })
                         .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
                     AgentSidebarToken::Custom(name) => context
                         .tokens
@@ -703,7 +719,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ),
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
             ]]
         );
     }
@@ -737,12 +753,39 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ),
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
                 ResolvedToken::unstyled(ResolvedTokenKind::TerminalTitle(
                     "reviewing the sidebar".into()
                 )),
             ]]
         );
+    }
+
+    /// an untitled agent's default title names only itself and the space the row hangs under
+    #[test]
+    fn nested_agent_rows_drop_a_title_that_only_repeats_the_agent_and_space() {
+        let mut entry = entry();
+        let parent = NestedContext {
+            branch: None,
+            space_label: Some("dcsp-readonly"),
+        };
+        let titles = |rows: Vec<Vec<ResolvedToken>>| {
+            rows.into_iter()
+                .flatten()
+                .filter(|token| matches!(token.kind, ResolvedTokenKind::TerminalTitle(_)))
+                .count()
+        };
+
+        for title in ["π - dcsp-readonly", "pi: dcsp-readonly", "dcsp-readonly"] {
+            entry.terminal_title_stripped = Some(title.into());
+            let rows = nested_agent_rows(&branch_rows(), context(&entry), "idle", parent);
+            assert_eq!(titles(rows), 0, "{title}");
+        }
+        for title in ["π - pipeline", "fix dcsp-readonly"] {
+            entry.terminal_title_stripped = Some(title.into());
+            let rows = nested_agent_rows(&branch_rows(), context(&entry), "idle", parent);
+            assert_eq!(titles(rows), 1, "{title}");
+        }
     }
 
     #[test]
@@ -763,7 +806,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
                 ResolvedToken::unstyled(ResolvedTokenKind::Tab("1".into())),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
             ]]
         );
     }
@@ -785,7 +828,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ),
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
                 ResolvedToken::unstyled(ResolvedTokenKind::Branch("release".into())),
             ]]
         );
@@ -809,7 +852,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
                 ResolvedToken::unstyled(ResolvedTokenKind::Tab("review".into())),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
                 ResolvedToken::unstyled(ResolvedTokenKind::Branch("release".into())),
             ]]
         );
@@ -832,7 +875,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 ),
                 vec![vec![
                     ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
-                    ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                    ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
                 ]],
                 "{branch}"
             );
@@ -876,7 +919,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ),
             vec![vec![
                 ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
-                ResolvedToken::unstyled(ResolvedTokenKind::Agent("pi".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Agent("π".into())),
             ]]
         );
     }
@@ -892,7 +935,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
                 ],
                 vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
-                    "pi".into()
+                    "π".into()
                 ))],
             ]
         );
@@ -902,7 +945,12 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
     #[test]
     fn local_and_nested_rows_call_claude_and_codex_by_their_initials() {
         let mut entry = entry();
-        for (full, short) in [("claude", "cc"), ("codex", "cx"), ("pi", "pi")] {
+        for (full, short) in [
+            ("claude", "cc"),
+            ("codex", "cx"),
+            ("pi", "π"),
+            ("droid", "droid"),
+        ] {
             entry.agent_label = Some(full.into());
             let config = AgentsSidebarConfig {
                 rows: vec![vec![AgentSidebarToken::Agent]],

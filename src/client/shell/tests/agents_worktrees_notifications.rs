@@ -700,7 +700,7 @@ fn agent_rows_show_a_reported_title_in_place_of_the_terminal_title() {
             .collect::<Vec<_>>()
             .join("\n");
         // a title joins the agent with a space, where a pane name would take a dot
-        assert!(text.contains("pi fix pi"), "{view:?} frame: {text}");
+        assert!(text.contains("π fix pi"), "{view:?} frame: {text}");
         assert!(!text.contains("π - herdr"), "{view:?} frame: {text}");
     }
 }

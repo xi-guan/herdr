@@ -241,8 +241,14 @@ pub(super) struct SidebarTree {
     pub(super) heights: Vec<u16>,
     pub(super) gaps: Vec<u16>,
     tokens: Vec<Vec<Vec<ResolvedToken>>>,
-    discriminators: HashMap<usize, String>,
+    discriminators: HashMap<usize, Discriminator>,
     one_tab_spaces: HashSet<usize>,
+}
+
+/// a label is content and follows the row's text; an ordinal is only a mark, so it sits at the edge.
+enum Discriminator {
+    Label(String),
+    Ordinal(usize),
 }
 
 struct SnapshotIndex<'a> {
@@ -480,7 +486,7 @@ fn nested_row_discriminators(
     index: &SnapshotIndex<'_>,
     rows: &[TreeRow],
     tokens: &[Vec<Vec<ResolvedToken>>],
-) -> HashMap<usize, String> {
+) -> HashMap<usize, Discriminator> {
     let mut groups = HashMap::<(usize, String), Vec<usize>>::new();
     for (row, row_tokens) in rows.iter().zip(tokens) {
         if let TreeRow::Agent { workspace, agent } = *row {
@@ -510,8 +516,8 @@ fn nested_row_discriminators(
             && candidates.iter().collect::<HashSet<_>>().len() == candidates.len();
         for (position, member) in members.iter().enumerate() {
             let label = match candidates[position].filter(|_| distinct) {
-                Some(candidate) => candidate.to_owned(),
-                None => (position + 1).to_string(),
+                Some(candidate) => Discriminator::Label(candidate.to_owned()),
+                None => Discriminator::Ordinal(position + 1),
             };
             discriminators.insert(*member, label);
         }
@@ -561,12 +567,24 @@ impl SidebarTree {
             rows.retain(|row| !row.is_empty());
         }
         // appended to the last row, so it never changes the row's height
-        if let Some((extra, last)) = self.discriminators.get(&agent).zip(rows.last_mut()) {
+        if let Some((Discriminator::Label(extra), last)) =
+            self.discriminators.get(&agent).zip(rows.last_mut())
+        {
             last.push(ResolvedToken::plain(ResolvedTokenKind::Pane(extra.clone())));
         }
         // a real row rather than bare height, so the fill covers it like any other
         rows.resize(rows.len().max(1), Vec::new());
         rows
+    }
+
+    fn agent_ordinal(&self, position: usize) -> Option<usize> {
+        let TreeRow::Agent { agent, .. } = self.rows[position] else {
+            return None;
+        };
+        match self.discriminators.get(&agent) {
+            Some(Discriminator::Ordinal(ordinal)) => Some(*ordinal),
+            _ => None,
+        }
     }
 }
 
@@ -1046,6 +1064,9 @@ fn render_agent_rows(
 
         let top = bar[0].symbol(state.spinner_frame);
         let lower = bar[1].symbol(state.spinner_frame);
+        let ordinal = tree
+            .agent_ordinal(position)
+            .map(|ordinal| ordinal.to_string());
         for (row_index, resolved) in rows.iter().enumerate() {
             let y = rect.y + row_index as u16;
             if row_index as u16 >= rect.height || y >= list_bottom {
@@ -1061,13 +1082,18 @@ fn render_agent_rows(
                 prefix_width += 2;
                 record_turning(hits, bar[1], rect.x + ROW_INDENT, y, rect);
             }
+            // the last row, where a label would have gone
+            let ordinal = ordinal.as_deref().filter(|_| row_index + 1 == rows.len());
+            // one blank column keeps the text off the number
+            let ordinal_width = ordinal.map_or(0, |label| render::display_width(label) + 1);
             let styled = crate::ui::styled_token_spans(
                 resolved,
                 (top.as_ref(), bar_style),
                 styles,
                 palette,
                 rect.width
-                    .saturating_sub(prefix_width + SELECTION_MARK_WIDTH) as usize,
+                    .saturating_sub(prefix_width + SELECTION_MARK_WIDTH + ordinal_width)
+                    as usize,
                 crate::ui::sidebar_separator_tree,
             );
             if let Some(column) = styled.state_icon_column {
@@ -1081,6 +1107,18 @@ fn render_agent_rows(
             }
             spans.extend(styled.spans);
             Paragraph::new(Line::from(spans)).render(Rect::new(rect.x, y, rect.width, 1), buffer);
+            if let Some(label) = ordinal {
+                // ends in the space number's column, dimmer so the two never read as one series
+                let width = render::display_width(label);
+                put_text(
+                    buffer,
+                    rect.right().saturating_sub(SELECTION_MARK_WIDTH + width),
+                    y,
+                    width,
+                    label,
+                    secondary_style.add_modifier(Modifier::DIM),
+                );
+            }
         }
 
         hits.agents.push((rect, agent.pane_id.clone()));
