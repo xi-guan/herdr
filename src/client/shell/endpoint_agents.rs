@@ -65,6 +65,7 @@ pub(super) fn render_expanded(
     super::agent_sidebar::render_agent_list(
         buffer,
         area,
+        3,
         &rows,
         agent_view_label.map(|_| " no matching agents"),
         config,

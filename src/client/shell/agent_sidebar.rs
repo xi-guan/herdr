@@ -62,36 +62,15 @@ pub(super) fn render_local_agents_view(
     if content.height < 3 {
         return;
     }
-    let palette = &config.palette;
     let agent_view_label = snapshot.agent_view_label.as_deref();
-    let label = agent_view_label.unwrap_or(match config.agent_panel_sort {
-        crate::config::AgentPanelSortConfig::Spaces => "grouped",
-        crate::config::AgentPanelSortConfig::Priority => "priority",
-    });
-    let width = (display_width(label) as u16).min(content.width);
-    let label_rect = Rect::new(
-        content.right().saturating_sub(width),
+    // the order label lives in the footer, so the header is the tabs and the rule the spaces tree draws
+    super::sidebar_tree::space_rule(
+        buffer,
+        content.x,
         content.y + 1,
-        width,
-        1,
+        content.width,
+        &config.palette,
     );
-    Paragraph::new(ratatui::text::Span::styled(
-        label,
-        Style::default()
-            .fg(if agent_view_label.is_some() {
-                palette.accent
-            } else {
-                palette.overlay0
-            })
-            .add_modifier(Modifier::BOLD),
-    ))
-    .alignment(ratatui::layout::Alignment::Right)
-    .render(label_rect, buffer);
-    hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
-        label_rect
-    } else {
-        Rect::default()
-    };
 
     // the list stops above the footer row the spaces view shares
     let list_area = Rect::new(
@@ -104,6 +83,7 @@ pub(super) fn render_local_agents_view(
     render_agent_list(
         buffer,
         list_area,
+        2,
         &rows,
         agent_view_label.map(|_| " no matching agents"),
         config,
@@ -115,6 +95,58 @@ pub(super) fn render_local_agents_view(
             render_local_agent_row(buffer, rect, row, config, spinner_frame, hits);
         },
     );
+}
+
+/// the agents view's order, or the filter naming it, ending one blank short of the collapse toggle.
+/// `reserved` is what the footer's own controls hold at its start; the label's left edge comes back.
+pub(super) fn render_order_label(
+    buffer: &mut Buffer,
+    footer: Rect,
+    reserved: u16,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) -> u16 {
+    let agent_view_label = snapshot.agent_view_label.as_deref();
+    let label = agent_view_label.unwrap_or(match config.agent_panel_sort {
+        crate::config::AgentPanelSortConfig::Spaces => "grouped",
+        crate::config::AgentPanelSortConfig::Priority => "priority",
+    });
+    let label = crate::ui::truncate_end(
+        label,
+        footer.width.saturating_sub(reserved.saturating_add(1)) as usize,
+    );
+    let width = display_width(&label) as u16;
+    if width == 0 {
+        hits.agent_sort_toggle = Rect::default();
+        return footer.right();
+    }
+    let label_rect = Rect::new(
+        footer.right().saturating_sub(width.saturating_add(1)),
+        footer.y,
+        width,
+        1,
+    );
+    put_text(
+        buffer,
+        label_rect.x,
+        label_rect.y,
+        label_rect.width,
+        &label,
+        Style::default()
+            .fg(if agent_view_label.is_some() {
+                config.palette.accent
+            } else {
+                config.palette.overlay0
+            })
+            .add_modifier(Modifier::BOLD),
+    );
+    hits.agent_sort_toggle = if config.mouse_capture && agent_view_label.is_none() {
+        label_rect
+    } else {
+        Rect::default()
+    };
+    label_rect.x
 }
 
 fn render_local_agent_row(
@@ -263,6 +295,7 @@ pub(super) fn render_agent_panel_header(
 pub(super) fn render_agent_list<T>(
     buffer: &mut Buffer,
     area: Rect,
+    header_rows: u16,
     rows: &[T],
     empty_message: Option<&str>,
     config: &ClientShellConfig,
@@ -273,9 +306,9 @@ pub(super) fn render_agent_list<T>(
 ) {
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(3),
+        area.y.saturating_add(header_rows),
         area.width,
-        area.height.saturating_sub(3),
+        area.height.saturating_sub(header_rows),
     );
     hits.agent_body = body;
     if body.is_empty() || rows.is_empty() {

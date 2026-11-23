@@ -662,8 +662,8 @@ fn default_agent_row_gap_packs_rendering_and_scroll_geometry() {
     );
     state.sidebar_view = preferences::SidebarView::Agents;
 
-    // 3 header rows + 2 agent rows + the shared footer row
-    let frame = state.compose(106, 6).expect("agents view").frame;
+    // 2 header rows + 2 agent rows + the shared footer row
+    let frame = state.compose(106, 5).expect("agents view").frame;
     let metrics = state.hits.agent_scroll_metrics.expect("agent metrics");
     let body = state.hits.agent_body;
 
@@ -672,6 +672,48 @@ fn default_agent_row_gap_packs_rendering_and_scroll_geometry() {
     assert_eq!(row_text(&frame, body.y, body.width), " π");
     // claude is shortened to its initials on a row
     assert_eq!(row_text(&frame, body.y + 1, body.width), " cc");
+}
+
+/// the order rides the footer by the collapse toggle, so the agents list opens on the tree's row
+#[test]
+fn agents_view_names_its_order_in_the_footer() {
+    let mut config = Config::default();
+    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut state = shell(tree(vec![space(1, "one")], vec![pi(1, 1, 1)]), config);
+    state.compose(106, 20).expect("spaces view");
+    let spaces_body = state.hits.workspace_body;
+    state.sidebar_view = preferences::SidebarView::Agents;
+    let frame = state.compose(106, 20).expect("agents view").frame;
+    let toggle = state.hits.agent_sort_toggle;
+    let collapse = state.hits.sidebar_toggle;
+
+    assert_eq!(state.hits.agent_body.y, spaces_body.y);
+    assert!(!row_text(&frame, 1, collapse.right()).contains("priority"));
+    assert_eq!((toggle.y, toggle.right() + 1), (collapse.y, collapse.x));
+    assert_eq!(
+        row_text(&frame, toggle.y, collapse.right())
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["new", "menu", "priority", "«"]
+    );
+    assert!(state.hits.global_launcher.right() <= toggle.x);
+}
+
+#[test]
+fn a_narrow_footer_clips_the_order_label_before_the_menu() {
+    let mut config = Config::default();
+    config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    config.ui.sidebar_width = 20;
+    let mut state = shell(tree(vec![space(1, "one")], vec![pi(1, 1, 1)]), config);
+    state.sidebar_view = preferences::SidebarView::Agents;
+    let frame = state.compose(106, 20).expect("agents view").frame;
+    let toggle = state.hits.agent_sort_toggle;
+    let collapse = state.hits.sidebar_toggle;
+
+    assert!(toggle.width > 0);
+    assert!(state.hits.global_launcher.right() <= toggle.x);
+    assert_eq!(toggle.right() + 1, collapse.x);
+    assert!(!row_text(&frame, toggle.y, collapse.right()).contains("priority"));
 }
 
 /// the numbers hanging in the space number's column below it, top to bottom

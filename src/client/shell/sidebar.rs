@@ -288,7 +288,8 @@ pub(crate) fn render_sidebar(
             )
         }
     }
-    render_sidebar_footer(buffer, content, snapshot, config, hits);
+    let agents_view = state.sidebar_view == super::super::preferences::SidebarView::Agents;
+    render_sidebar_footer(buffer, content, snapshot, config, agents_view, hits);
 
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
@@ -312,9 +313,10 @@ fn render_sidebar_footer(
     content: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    agents_view: bool,
     hits: &mut ShellHitMap,
 ) {
-    if !config.mouse_capture || content.height < 2 {
+    if content.height < 2 {
         return;
     }
     let palette = &config.palette;
@@ -324,6 +326,20 @@ fn render_sidebar_footer(
         content.width.saturating_sub(1),
         1,
     );
+    let attention = super::super::global_menu::global_menu_attention(snapshot);
+    let width = if attention { 8 } else { 6 }.min(footer.width.max(1));
+    // new and menu keep their room; the order label takes what is left before the toggle
+    let label_x = if agents_view {
+        let reserved = if config.mouse_capture { 5 + width } else { 0 };
+        super::super::agent_sidebar::render_order_label(
+            buffer, footer, reserved, snapshot, config, hits,
+        )
+    } else {
+        footer.right()
+    };
+    if !config.mouse_capture {
+        return;
+    }
     hits.new_workspace = Rect::new(footer.x, footer.y, 5.min(footer.width.max(1)), 1);
     Paragraph::new(ratatui::text::Span::styled(
         " new",
@@ -331,11 +347,10 @@ fn render_sidebar_footer(
     ))
     .render(hits.new_workspace, buffer);
 
-    let attention = super::super::global_menu::global_menu_attention(snapshot);
-    let width = if attention { 8 } else { 6 }.min(footer.width.max(1));
     // its own place between `new` and the toggle: at either edge it reads as part of its neighbour
+    let centred = footer.x + footer.width.saturating_sub(width) / 2;
     hits.global_launcher = Rect::new(
-        footer.x + footer.width.saturating_sub(width) / 2,
+        centred.min(label_x.saturating_sub(width)),
         footer.y,
         width,
         1,

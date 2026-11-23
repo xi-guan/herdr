@@ -808,7 +808,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
     ));
 
     // one two-row agent fills the body, so the other waits a wheel notch below
-    state.compose(106, 7).expect("short agent sidebar frame");
+    state.compose(106, 6).expect("short agent sidebar frame");
     assert_eq!(
         state
             .hits
@@ -824,7 +824,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         row: body.y,
         modifiers: KeyModifiers::empty(),
     })]);
-    state.compose(106, 7).expect("scrolled agent sidebar frame");
+    state.compose(106, 6).expect("scrolled agent sidebar frame");
     assert_eq!(
         state
             .hits

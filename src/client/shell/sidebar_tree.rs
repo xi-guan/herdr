@@ -632,7 +632,7 @@ fn resolve_reveal(
 }
 
 // overlay0, so a space boundary outranks the surface1 rule between agents
-fn space_rule(buffer: &mut Buffer, x: u16, y: u16, width: u16, palette: &Palette) {
+pub(super) fn space_rule(buffer: &mut Buffer, x: u16, y: u16, width: u16, palette: &Palette) {
     put_text(
         buffer,
         x,
