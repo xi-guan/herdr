@@ -82,6 +82,13 @@ pub(crate) fn render_collapsed_sidebar(
     for (index, workspace) in snapshot
         .workspaces
         .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            state
+                .workspace_group
+                .is_none_or(|filter| filter.shows_workspace(*index))
+        })
+        .map(|(_, workspace)| workspace)
         .take(workspace_area.height as usize)
         .enumerate()
     {
@@ -272,6 +279,7 @@ pub(crate) fn render_sidebar(
                 state.selected_hidden_workspace,
                 state.hidden_query,
                 state.hidden_search_focused,
+                state.workspace_group,
                 palette,
                 hits,
             )
@@ -284,6 +292,7 @@ pub(crate) fn render_sidebar(
                 config,
                 state.agent_scroll,
                 state.spinner_frame,
+                state.workspace_group,
                 hits,
             )
         }

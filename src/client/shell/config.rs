@@ -186,7 +186,13 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            workspace_groups: workspace_groups::WorkspaceGroups::default(),
         }
+    }
+
+    pub(crate) fn with_workbench_workspace_groups(mut self) -> Self {
+        self.workspace_groups = workspace_groups::WorkspaceGroups::from_workbench_config();
+        self
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {

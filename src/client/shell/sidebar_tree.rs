@@ -119,6 +119,7 @@ pub(super) fn render_hidden_view(
     selected: Option<&str>,
     query: &TextEditor,
     search_focused: bool,
+    workspace_group: Option<super::workspace_groups::GroupFilter<'_>>,
     palette: &Palette,
     hits: &mut ShellHitMap,
 ) {
@@ -126,6 +127,9 @@ pub(super) fn render_hidden_view(
     if body.is_empty() {
         return;
     }
+    let in_group = |hidden: &&crate::protocol::ClientShellHiddenWorkspace| {
+        workspace_group.is_none_or(|filter| filter.shows(Some(hidden.cwd.as_str())))
+    };
     let empty = |message: &str, buffer: &mut Buffer| {
         Paragraph::new(message)
             .style(
@@ -135,7 +139,11 @@ pub(super) fn render_hidden_view(
             )
             .render(Rect::new(body.x, body.y, body.width, 1), buffer);
     };
-    if snapshot.hidden_workspaces.is_empty() {
+    if !snapshot
+        .hidden_workspaces
+        .iter()
+        .any(|hidden| in_group(&hidden))
+    {
         empty(" nothing hidden", buffer);
         return;
     }
@@ -153,6 +161,7 @@ pub(super) fn render_hidden_view(
     let mut matches = snapshot
         .hidden_workspaces
         .iter()
+        .filter(in_group)
         .filter(|hidden| super::hidden_search::hidden_matches(hidden, query))
         .peekable();
     if matches.peek().is_none() {
@@ -405,6 +414,7 @@ pub(super) fn build_tree(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
     config: &ClientShellConfig,
+    workspace_group: Option<super::workspace_groups::GroupFilter<'_>>,
 ) -> SidebarTree {
     let index = SnapshotIndex::new(snapshot);
     let mut agents_by_workspace = HashMap::<usize, Vec<usize>>::new();
@@ -418,7 +428,9 @@ pub(super) fn build_tree(
     }
 
     let mut rows = Vec::with_capacity(snapshot.workspaces.len() + snapshot.agents.len());
-    for entry in super::render::workspace_entries(snapshot, collapsed_groups) {
+    let mut entries = super::render::workspace_entries(snapshot, collapsed_groups);
+    super::workspace_groups::retain_group(&mut entries, workspace_group);
+    for entry in entries {
         rows.push(TreeRow::Space(entry));
         for agent in agents_by_workspace.get(&entry.index).into_iter().flatten() {
             rows.push(TreeRow::Agent {
@@ -658,7 +670,12 @@ pub(super) fn render_spaces_view(
         return;
     }
     let list_bottom = content.bottom().saturating_sub(1);
-    let tree = build_tree(snapshot, state.collapsed_groups, config);
+    let tree = build_tree(
+        snapshot,
+        state.collapsed_groups,
+        config,
+        state.workspace_group,
+    );
 
     let focus_moved = std::mem::take(state.reveal_focused_workspace);
     // a reveal the client asked for outranks following focus to its space
@@ -793,9 +810,15 @@ fn render_space_rows(
         .enumerate()
         .map(|(ordinal, (position, _))| (*position, ordinal + 1))
         .collect::<HashMap<_, _>>();
-    let number_width = space_numbers.values().copied().max().map_or(0, |highest| {
-        space_number_label(highest).chars().count() as u16
-    });
+    let badges = state.workspace_group.filter(|_| !state.navigating);
+    let number_width = space_numbers
+        .values()
+        .copied()
+        .max()
+        .map_or(0, |highest| match badges {
+            Some(filter) => super::workspace_groups::badge_width(filter.groups()),
+            None => space_number_label(highest).chars().count() as u16,
+        });
 
     for (position, rect) in placed {
         let TreeRow::Space(entry) = tree.rows[*position] else {
@@ -927,13 +950,21 @@ fn render_space_rows(
             let slot = rect
                 .right()
                 .saturating_sub(SELECTION_MARK_WIDTH + number_width);
-            // one tier up from the rules: a handle you cannot read is not one
-            Paragraph::new(Span::styled(
-                space_number_label(*number),
-                Style::default().fg(palette.overlay0),
-            ))
-            .alignment(Alignment::Right)
-            .render(Rect::new(slot, rect.y, number_width, 1), buffer);
+            let label = match badges {
+                Some(filter) => Line::from(super::workspace_groups::group_badge(
+                    filter.groups(),
+                    filter.group_of_workspace(entry.index),
+                    palette,
+                )),
+                // one tier up from the rules: a handle you cannot read is not one
+                None => Line::from(Span::styled(
+                    space_number_label(*number),
+                    Style::default().fg(palette.overlay0),
+                )),
+            };
+            Paragraph::new(label)
+                .alignment(Alignment::Right)
+                .render(Rect::new(slot, rect.y, number_width, 1), buffer);
         }
 
         hits.workspaces.push(WorkspaceHit {

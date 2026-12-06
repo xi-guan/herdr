@@ -1066,6 +1066,8 @@ pub struct ClientShellWorkspace {
     pub focused: bool,
     #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
     pub agent_status: crate::api::schema::AgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2864,6 +2866,7 @@ mod tests {
                 worktree: None,
                 focused: true,
                 agent_status: crate::api::schema::AgentStatus::Idle,
+                identity_cwd: Some("/repo".into()),
             }],
             tabs: vec![ClientShellTab {
                 tab_id: "w1:t1".into(),

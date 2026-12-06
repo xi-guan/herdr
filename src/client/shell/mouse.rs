@@ -550,7 +550,8 @@ impl ClientShellState {
         let collapsed_groups = self
             .collapsed_groups_for_endpoint(&self.active_endpoint_id)
             .unwrap_or(&empty_collapsed_groups);
-        let entries = render::workspace_entries(snapshot, collapsed_groups);
+        let mut entries = render::workspace_entries(snapshot, collapsed_groups);
+        workspace_groups::retain_group(&mut entries, self.workspace_group_filter());
         let last_hit = self
             .hits
             .workspaces
@@ -1477,6 +1478,18 @@ impl ClientShellState {
                 return;
             }
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::UsageDetails))
+            && self.hits.usage_details_hidden
+        {
+            self.overlay = None;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::UsageDetails)) {
+            if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                self.overlay = None;
+                outcome.repaint = true;
+            }
+            return;
+        }
         if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
             let row_hit = self
                 .hits
@@ -2175,6 +2188,21 @@ impl ClientShellState {
                 }
                 if super::contains(self.hits.global_launcher, point) {
                     self.toggle_global_menu();
+                    outcome.repaint = true;
+                    return;
+                }
+                if let Some((_, group)) = self
+                    .hits
+                    .workspace_groups
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                {
+                    let group = group.clone();
+                    self.select_workspace_group(group.as_deref(), outcome);
+                    return;
+                }
+                if super::contains(self.hits.claude_usage, point) {
+                    self.overlay = Some(ClientShellOverlay::UsageDetails);
                     outcome.repaint = true;
                     return;
                 }

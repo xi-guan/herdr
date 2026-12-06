@@ -630,6 +630,11 @@ impl ClientShellState {
         if self.popup_pending {
             return None;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::UsageDetails))
+            && self.hits.usage_details_hidden
+        {
+            self.overlay = None;
+        }
         if self.overlay.is_some() {
             self.route_overlay_key(key, outcome);
             return None;

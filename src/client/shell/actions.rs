@@ -910,19 +910,13 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.group_agent_pane_ids(snapshot);
                 let pane_id = agents.get(index)?.clone();
                 self.reveal_agent_in_tree(&pane_id);
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.group_agent_pane_ids(snapshot);
                 if agents.is_empty() {
                     return None;
                 }

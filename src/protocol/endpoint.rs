@@ -323,6 +323,7 @@ mod tests {
             snapshot.workspaces[0].agent_status,
             crate::api::schema::AgentStatus::Unknown
         );
+        assert_eq!(snapshot.workspaces[0].identity_cwd, None);
     }
 
     #[test]

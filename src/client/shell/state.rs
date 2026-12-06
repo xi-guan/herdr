@@ -52,6 +52,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    pub(super) workspace_groups: workspace_groups::WorkspaceGroups,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +147,9 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_max_scroll: usize,
     // wall clock, since the countdown it refreshes is measured against a wall-clock reset
     pub(super) claude_usage_repaint_at: Option<std::time::SystemTime>,
+    pub(super) claude_usage: Rect,
+    pub(super) usage_details_hidden: bool,
+    pub(super) workspace_groups: Vec<(Rect, Option<String>)>,
     pub(super) spinner_cells: Vec<spinner::SpinnerCell>,
     pub(super) sidebar_view_tabs: Vec<(Rect, preferences::SidebarView)>,
     pub(super) hidden_workspaces: Vec<(Rect, String)>,
@@ -314,6 +318,7 @@ pub(super) enum ClientShellOverlayKind {
     ContextMenu,
     GlobalMenu,
     Settings,
+    UsageDetails,
 }
 
 #[derive(Debug)]
@@ -623,6 +628,7 @@ pub(super) enum ClientShellOverlay {
     ContextMenu(ClientContextMenuOverlay),
     GlobalMenu(ClientGlobalMenuOverlay),
     Settings(ClientSettingsOverlay),
+    UsageDetails,
 }
 
 impl ClientShellOverlay {
@@ -641,6 +647,7 @@ impl ClientShellOverlay {
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
             Self::GlobalMenu(_) => ClientShellOverlayKind::GlobalMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
+            Self::UsageDetails => ClientShellOverlayKind::UsageDetails,
         }
     }
 }
@@ -1001,6 +1008,10 @@ pub(crate) struct ClientShellState {
     pub(super) dismissed_product_announcement: Option<(String, String)>,
     pub(super) agent_spinner_frame: u64,
     pub(super) agent_spinner_deadline: Option<std::time::Instant>,
+    pub(super) workspace_group: Option<String>,
+    pub(super) workspace_group_focus: Option<(String, String)>,
+    pub(super) workspace_group_members: Vec<String>,
+    pub(super) workspace_group_last: HashMap<String, String>,
 }
 
 pub(super) fn product_announcement_state(
@@ -1190,6 +1201,10 @@ impl ClientShellState {
             dismissed_product_announcement: None,
             agent_spinner_frame: 0,
             agent_spinner_deadline: None,
+            workspace_group: None,
+            workspace_group_focus: None,
+            workspace_group_members: Vec::new(),
+            workspace_group_last: HashMap::new(),
         }
     }
 
@@ -1254,11 +1269,13 @@ impl ClientShellState {
         if self.mobile_layout_active() {
             render::workspace_entries(snapshot, &empty_collapsed_groups)
         } else {
-            render::workspace_entries(
+            let mut entries = render::workspace_entries(
                 snapshot,
                 self.collapsed_groups_for_endpoint(&self.active_endpoint_id)
                     .unwrap_or(&empty_collapsed_groups),
-            )
+            );
+            workspace_groups::retain_group(&mut entries, self.workspace_group_filter());
+            entries
         }
     }
 
@@ -1701,6 +1718,7 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        self.refresh_workspace_groups();
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {

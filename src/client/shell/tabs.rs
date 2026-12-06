@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::ClientShellUsageWindow;
+use crate::protocol::{ClientShellClaudeUsage, ClientShellUsageWindow};
 
 const TAB_SCROLL_BUTTON_WIDTH: u16 = 3;
 const MIN_TAB_STRIP_WIDTH: u16 =
@@ -63,6 +63,7 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    workspace_group: Option<super::super::workspace_groups::GroupFilter<'_>>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -263,7 +264,7 @@ pub(crate) fn render_tab_bar(
             );
         }
     }
-    render_claude_usage(buffer, area, snapshot, palette, hits);
+    render_bar_end(buffer, area, snapshot, palette, workspace_group, hits);
     render_tab_bar_status(buffer, area, snapshot, palette);
 }
 
@@ -408,56 +409,158 @@ fn usage_percent_color(percent: u8, palette: &Palette) -> ratatui::style::Color 
     }
 }
 
-fn render_claude_usage(
-    buffer: &mut Buffer,
-    area: Rect,
-    snapshot: &ClientShellSnapshot,
-    palette: &Palette,
-    hits: &mut ShellHitMap,
-) {
-    let Some(usage) = snapshot
+const USAGE_PERCENT_WIDTH: usize = 4;
+
+type UsageLine = Vec<(String, Style)>;
+
+fn shown_claude_usage(snapshot: &ClientShellSnapshot) -> Option<&ClientShellClaudeUsage> {
+    snapshot
         .claude_usage
         .as_ref()
         .filter(|usage| !usage.windows.is_empty())
-    else {
-        return;
-    };
-    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
-        return;
-    };
-    let now = now.as_secs();
+}
+
+fn unix_now() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|now| now.as_secs())
+}
+
+fn usage_headline_percent(usage: &ClientShellClaudeUsage) -> Option<u8> {
+    usage
+        .windows
+        .iter()
+        .find(|window| window.label == "weekly_all")
+        .or_else(|| usage.windows.iter().max_by_key(|window| window.percent))
+        .map(|window| window.percent)
+}
+
+fn usage_detail_lines(
+    usage: &ClientShellClaudeUsage,
+    now: u64,
+    palette: &Palette,
+) -> Vec<UsageLine> {
     let quiet = Style::default().fg(palette.overlay0);
-    let divider = Style::default().fg(palette.surface1);
-    // the brand's colour is what makes a mark this thin read as whose figures these are
-    let mut segments = vec![(format!("{USAGE_MARK} "), Style::default().fg(palette.peach))];
-    for (index, (group, reset)) in usage_groups(&usage.windows, now).into_iter().enumerate() {
-        if index > 0 {
-            segments.push((" │ ".to_owned(), divider));
-        }
+    let mut lines = Vec::new();
+    for (group, reset) in usage_groups(&usage.windows, now) {
+        let mut line = Vec::new();
         for (position, window) in group.into_iter().enumerate() {
             if position > 0 {
-                segments.push((", ".to_owned(), quiet));
+                line.push((", ".to_owned(), quiet));
             }
-            segments.push((format!("{} ", usage_window_label(&window.label)), quiet));
-            segments.push((
+            line.push((format!("{} ", usage_window_label(&window.label)), quiet));
+            line.push((
                 format!("{}%", window.percent),
                 Style::default().fg(usage_percent_color(window.percent, palette)),
             ));
         }
         // on the windows' own comma, so it reads as one more fact about the group
         if let Some(reset) = reset {
-            segments.push((format!(", {reset} {RESET_MARK}"), quiet));
+            line.push((format!(", {reset} {RESET_MARK}"), quiet));
         }
+        lines.push(line);
     }
     // a rolling seven days rather than the endpoint's week, so it stands apart from `week`
     if let Some(tokens) = usage.seven_day_tokens {
-        segments.push((" │ ".to_owned(), divider));
-        segments.push((format!("7d {}", compact_tokens(tokens)), quiet));
+        lines.push(vec![(format!("7d {}", compact_tokens(tokens)), quiet)]);
     }
+    lines
+}
 
-    let width = segments.iter().fold(0u16, |width, (text, _)| {
-        width.saturating_add(display_width(text))
-    });
+pub(crate) fn claude_usage_details(
+    snapshot: &ClientShellSnapshot,
+    palette: &Palette,
+) -> Option<(Vec<UsageLine>, Option<std::time::SystemTime>)> {
+    let usage = shown_claude_usage(snapshot)?;
+    let now = unix_now()?;
+    let repaint_at = usage
+        .windows
+        .iter()
+        .filter_map(|window| resets_in(window.resets_at?, now))
+        .map(reset_label_changes_in)
+        .min()
+        .map(|wait| {
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(now.saturating_add(wait))
+        });
+    Some((usage_detail_lines(usage, now, palette), repaint_at))
+}
+
+fn render_bar_end(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    palette: &Palette,
+    workspace_group: Option<super::super::workspace_groups::GroupFilter<'_>>,
+    hits: &mut ShellHitMap,
+) {
+    let usage = shown_claude_usage(snapshot)
+        .and_then(usage_headline_percent)
+        .map(|percent| {
+            vec![
+                // the brand's colour is what makes a mark this thin read as whose figures these are
+                (format!("{USAGE_MARK} "), Style::default().fg(palette.peach)),
+                (
+                    format!("{:>USAGE_PERCENT_WIDTH$}", format!("{percent}%")),
+                    Style::default().fg(usage_percent_color(percent, palette)),
+                ),
+            ]
+        })
+        .unwrap_or_default();
+    let chip = tab_chip_bg(palette);
+    let groups = workspace_group
+        .map(|filter| {
+            super::super::workspace_groups::bar_groups(filter, snapshot)
+                .into_iter()
+                .map(|group| {
+                    let selected = filter.selected() == group.key;
+                    let style = if selected {
+                        tab_chip_style(true, true, chip, palette)
+                    } else if group.populated {
+                        tab_chip_style(false, true, chip, palette)
+                    } else {
+                        tab_chip_style(false, false, chip, palette).add_modifier(Modifier::DIM)
+                    };
+                    let mark_style = match group.key {
+                        Some(name) if !selected && group.populated => {
+                            style.fg(super::super::workspace_groups::group_color(
+                                filter.groups(),
+                                name,
+                                palette,
+                            ))
+                        }
+                        _ => style,
+                    };
+                    let full: UsageLine = vec![
+                        (" ".to_owned(), style),
+                        (group.mark.clone(), mark_style),
+                        (format!(" {} ", group.name), style),
+                    ];
+                    let compact: UsageLine = vec![
+                        (" ".to_owned(), style),
+                        (group.mark, mark_style),
+                        (" ".to_owned(), style),
+                    ];
+                    (group.key.map(str::to_owned), full, compact)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let segments_width = |segments: &[(String, Style)]| {
+        segments.iter().fold(0u16, |width, (text, _)| {
+            width.saturating_add(display_width(text))
+        })
+    };
+    let chips_width = |compact: bool| {
+        groups
+            .iter()
+            .map(|(_, full, short)| segments_width(if compact { short } else { full }))
+            .fold(0u16, |width, chip| {
+                width.saturating_add(chip).saturating_add(1)
+            })
+    };
+
+    let usage_width = segments_width(&usage);
     // the tabs own the bar: the figures take what is left and give way rather than push a tab off
     let taken = hits
         .tabs
@@ -472,23 +575,39 @@ fn render_claude_usage(
     let right = tab_bar_status_area(snapshot, area)
         .map_or(area.right(), |status| status.x)
         .saturating_sub(1);
-    let Some(mut x) = right.checked_sub(width).filter(|x| *x > taken) else {
+    let fits = |width: u16| right.checked_sub(width).filter(|x| *x > taken);
+    let Some((start, shown)) = [Some(false), Some(true), None]
+        .into_iter()
+        .find_map(|compact| {
+            let width = compact.map_or(0, chips_width).saturating_add(usage_width);
+            fits(width).map(|start| (start, compact))
+        })
+    else {
         return;
     };
-    for (text, style) in &segments {
-        let text_width = display_width(text);
-        put_text(buffer, x, area.y, text_width, text, *style);
-        x = x.saturating_add(text_width);
+
+    let mut x = start;
+    if let Some(compact) = shown {
+        for (key, full, short) in groups {
+            let chip_x = x;
+            for (text, style) in if compact { &short } else { &full } {
+                let width = display_width(text);
+                put_text(buffer, x, area.y, width, text, *style);
+                x = x.saturating_add(width);
+            }
+            hits.workspace_groups
+                .push((Rect::new(chip_x, area.y, x - chip_x, 1), key));
+            x = x.saturating_add(1);
+        }
     }
-    hits.claude_usage_repaint_at = usage
-        .windows
-        .iter()
-        .filter_map(|window| resets_in(window.resets_at?, now))
-        .map(reset_label_changes_in)
-        .min()
-        .map(|wait| {
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(now.saturating_add(wait))
-        });
+    if usage_width > 0 {
+        hits.claude_usage = Rect::new(x, area.y, usage_width, 1);
+        for (text, style) in &usage {
+            let width = display_width(text);
+            put_text(buffer, x, area.y, width, text, *style);
+            x = x.saturating_add(width);
+        }
+    }
 }
 
 fn tab_drop_indicator_x(
@@ -604,6 +723,7 @@ mod tests {
             &config,
             &mut scroll,
             &mut reveal,
+            None,
             None,
             hits,
         );

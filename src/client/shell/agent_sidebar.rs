@@ -57,6 +57,7 @@ pub(super) fn render_local_agents_view(
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     spinner_frame: u64,
+    workspace_group: Option<super::workspace_groups::GroupFilter<'_>>,
     hits: &mut ShellHitMap,
 ) {
     if content.height < 3 {
@@ -79,7 +80,23 @@ pub(super) fn render_local_agents_view(
         content.width,
         content.height.saturating_sub(1),
     );
-    let rows = agent_rows(snapshot, config, None);
+    let mut rows = agent_rows(snapshot, config, None);
+    if let Some(filter) = workspace_group {
+        let shown = snapshot
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| filter.shows_workspace(*index))
+            .map(|(_, workspace)| workspace.workspace_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let shown_panes = snapshot
+            .agents
+            .iter()
+            .filter(|agent| shown.contains(agent.workspace_id.as_str()))
+            .map(|agent| agent.pane_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        rows.retain(|row| shown_panes.contains(row.pane_id.as_str()));
+    }
     render_agent_list(
         buffer,
         list_area,
