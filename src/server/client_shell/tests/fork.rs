@@ -46,6 +46,30 @@ fn snapshot_lists_hidden_workspaces_apart_from_the_open_ones() {
     assert_eq!(snapshot(&app, "boot", 7, None, None), first);
 }
 
+#[test]
+fn snapshot_carries_the_folder_each_workspace_is_named_after() {
+    let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::new(
+        &crate::config::Config::default(),
+        crate::app::AppPolicy::TEST,
+        None,
+        api_rx,
+        crate::api::EventHub::default(),
+    );
+    let mut workspace = crate::workspace::Workspace::test_new("open");
+    workspace.cached_identity_cwd = "/repo/open".into();
+    app.state.workspaces = vec![workspace];
+    app.state.active = Some(0);
+    app.state.ensure_test_terminals();
+
+    let shell = snapshot(&app, "boot", 7, None, None);
+
+    assert_eq!(
+        shell.workspaces[0].identity_cwd.as_deref(),
+        Some("/repo/open")
+    );
+}
+
 // a snapshot that moved on its own would be resent to every client on every frame
 #[test]
 fn snapshot_projects_stored_claude_usage_and_holds_still() {

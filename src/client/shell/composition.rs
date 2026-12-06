@@ -54,7 +54,14 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let groups_active = self.workspace_groups_active();
         let mut render_state = render::ShellRenderState {
+            workspace_group: workspace_groups::GroupFilter::new(
+                &self.config.workspace_groups,
+                &self.workspace_group_members,
+                self.workspace_group.as_deref(),
+                groups_active,
+            ),
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
@@ -238,12 +245,19 @@ impl ClientShellState {
             _ => None,
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        let groups_active = self.workspace_groups_active();
         self.hits = render::render_shell(
             &mut buffer,
             layout,
             snapshot,
             &self.config,
             render::ShellRenderState {
+                workspace_group: workspace_groups::GroupFilter::new(
+                    &self.config.workspace_groups,
+                    &self.workspace_group_members,
+                    self.workspace_group.as_deref(),
+                    groups_active,
+                ),
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,
@@ -710,6 +724,23 @@ impl ClientShellState {
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.global_menu_rows = rendered.menu_rows;
+                None
+            } else if let ClientShellOverlay::UsageDetails = overlay {
+                self.hits.usage_details_hidden = true;
+                if let Some((lines, repaint_at)) =
+                    render::claude_usage_details(snapshot, &self.config.palette)
+                {
+                    if let Some(rendered) = render::render_claude_usage_details(
+                        &mut composed,
+                        self.hits.claude_usage,
+                        &lines,
+                        &self.config.palette,
+                    ) {
+                        occlusion.cover(rendered.area);
+                        self.hits.usage_details_hidden = false;
+                    }
+                    self.hits.claude_usage_repaint_at = repaint_at;
+                }
                 None
             } else {
                 let rendered = render::render_client_overlay(

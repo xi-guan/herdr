@@ -9,9 +9,11 @@ mod tabs;
 
 pub(super) use super::agent_sidebar::ordered_agent_pane_ids;
 pub(super) use super::aggregate_navigation::navigator_rows as client_navigator_rows;
-pub(super) use overlays::{render_client_overlay, render_context_menu, render_global_menu};
+pub(super) use overlays::{
+    render_claude_usage_details, render_client_overlay, render_context_menu, render_global_menu,
+};
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
-pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
+pub(super) use tabs::{claude_usage_details, render_tab_bar, tab_bar_status_width};
 
 pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
@@ -257,6 +259,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) hidden_query: &'a TextEditor,
     pub(super) hidden_search_focused: bool,
     pub(super) spinner_frame: u64,
+    pub(super) workspace_group: Option<super::workspace_groups::GroupFilter<'a>>,
 }
 
 pub(super) fn render_shell(
@@ -318,6 +321,7 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            state.workspace_group,
             &mut hits,
         );
     }

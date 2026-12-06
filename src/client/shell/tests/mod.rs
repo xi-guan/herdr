@@ -40,6 +40,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             worktree: None,
             focused: true,
             agent_status: AgentStatus::Idle,
+            identity_cwd: None,
         }],
         tabs: vec![ClientShellTab {
             tab_id: "tab_1".into(),
@@ -271,3 +272,4 @@ mod sidebar_tree;
 mod startup_overlays;
 mod status_colors;
 mod waiting_agents;
+mod workspace_groups;

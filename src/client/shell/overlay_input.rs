@@ -575,6 +575,12 @@ impl ClientShellState {
             return;
         }
 
+        if matches!(self.overlay, Some(ClientShellOverlay::UsageDetails)) {
+            self.overlay = None;
+            outcome.repaint = true;
+            return;
+        }
+
         if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
             match key.code {
                 KeyCode::Esc => {
@@ -1019,6 +1025,7 @@ impl ClientShellState {
                 })
             })
         });
+        self.keep_focus_in_group(&workspace_id, close_group, outcome);
         self.push_endpoint_method(
             crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
                 workspace_id,
@@ -1068,6 +1075,13 @@ impl ClientShellState {
         workspace_id: String,
         outcome: &mut ClientShellInput,
     ) {
+        let close_group = self.snapshot.as_deref().is_some_and(|snapshot| {
+            snapshot.workspaces.iter().any(|workspace| {
+                workspace.workspace_id == workspace_id
+                    && super::sidebar::workspace_close_is_group(snapshot, workspace)
+            })
+        });
+        self.keep_focus_in_group(&workspace_id, close_group, outcome);
         self.push_endpoint_method(
             crate::api::schema::Method::WorkspaceHide(crate::api::schema::WorkspaceTarget {
                 workspace_id,
@@ -1135,6 +1149,7 @@ impl ClientShellState {
                 })
             }
         } else {
+            self.keep_focus_in_group(&confirm.workspace_id, confirm.close_group, outcome);
             crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
                 workspace_id: confirm.workspace_id,
                 close_group: confirm.close_group,

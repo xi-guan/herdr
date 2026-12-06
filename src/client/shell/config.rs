@@ -80,6 +80,7 @@ impl ClientShellState {
             // the hidden view is a place to visit, so only the agents view outlives a restart
             sidebar_view: (self.sidebar_view == preferences::SidebarView::Agents)
                 .then_some(self.sidebar_view),
+            workspace_group: self.workspace_group.clone(),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
                 .sidebar_section_split_manual
@@ -186,7 +187,13 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            workspace_groups: workspace_groups::WorkspaceGroups::default(),
         }
+    }
+
+    pub(crate) fn with_workbench_workspace_groups(mut self) -> Self {
+        self.workspace_groups = workspace_groups::WorkspaceGroups::from_workbench_config();
+        self
     }
 
     pub(crate) fn with_startup_config_diagnostic(mut self, diagnostic: Option<String>) -> Self {

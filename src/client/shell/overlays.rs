@@ -47,6 +47,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Navigator(_)
             | ClientShellOverlay::ContextMenu(_)
             | ClientShellOverlay::GlobalMenu(_)
+            | ClientShellOverlay::UsageDetails
     ) {
         for y in b.area.y..b.area.bottom() {
             for x in b.area.x..b.area.right() {
@@ -79,8 +80,69 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::WorktreeRemove(v) => {
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
-        ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
+        ClientShellOverlay::ContextMenu(_)
+        | ClientShellOverlay::GlobalMenu(_)
+        | ClientShellOverlay::UsageDetails => None,
     }
+}
+
+pub(crate) fn render_claude_usage_details(
+    buffer: &mut Buffer,
+    anchor: Rect,
+    lines: &[Vec<(String, Style)>],
+    palette: &Palette,
+) -> Option<OverlayRender> {
+    if anchor.is_empty() {
+        return None;
+    }
+    let screen = buffer.area;
+    let width = lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|(text, _)| display_width(text))
+                .fold(0u16, u16::saturating_add)
+        })
+        .max()?
+        .saturating_add(4)
+        .min(screen.width.max(1));
+    let height = (lines.len() as u16)
+        .saturating_add(2)
+        .min(screen.height.max(1));
+    let x = anchor
+        .right()
+        .saturating_sub(width)
+        .min(screen.right().saturating_sub(width));
+    let y = if anchor.y >= screen.y.saturating_add(height) {
+        anchor.y - height
+    } else {
+        anchor.bottom().min(screen.bottom().saturating_sub(height))
+    };
+    let rect = Rect::new(x, y, width, height);
+    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    for (index, line) in lines.iter().enumerate() {
+        let row_y = inner.y.saturating_add(index as u16);
+        if row_y >= inner.bottom() {
+            break;
+        }
+        let mut column = inner.x.saturating_add(1);
+        for (text, style) in line {
+            let text_width = display_width(text).min(inner.right().saturating_sub(column));
+            put_text(
+                buffer,
+                column,
+                row_y,
+                text_width,
+                text,
+                style.bg(palette.panel_bg),
+            );
+            column = column.saturating_add(text_width);
+        }
+    }
+    Some(OverlayRender {
+        area: rect,
+        ..OverlayRender::default()
+    })
 }
 
 pub(crate) fn render_global_menu(

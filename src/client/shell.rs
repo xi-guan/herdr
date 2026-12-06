@@ -39,6 +39,7 @@ mod surface_patch;
 mod text_editor;
 mod waiting_agents;
 mod word_selection;
+mod workspace_groups;
 mod worktrees;
 use text_editor::TextEditor;
 use word_selection::ClientWordSelection;
