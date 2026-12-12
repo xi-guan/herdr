@@ -149,6 +149,7 @@ operations::define_operations! {
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
     ClaudeUsage(EmptyParams) => "claude.usage", false, false;
+    PaneSeen(PaneTarget) => "pane.seen", true, false;
     // never on the wire: a socket client cannot name it and the schema omits it
     @internal PaneContentRevisions(PaneContentRevisionsParams) => "pane.content_revisions";
 }
