@@ -203,6 +203,7 @@ mod tests {
             "pane.clear",
             "pane.edit_scrollback",
             "pane.focus",
+            "pane.seen",
             "pane.input.set",
             "pane.rename",
             "pane.report_agent",
