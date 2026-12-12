@@ -88,7 +88,10 @@ impl ClientContextMenuOverlay {
                 items
             }
             ClientContextMenuTarget::HiddenWorkspace { .. } => {
-                vec![item("Restore", Action::Restore)]
+                vec![
+                    item("Unhide", Action::Restore),
+                    item("Remove", Action::Remove),
+                ]
             }
         }
     }
@@ -226,11 +229,20 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
-            ClientContextMenuTarget::HiddenWorkspace { workspace_id } => {
-                if action == ClientContextMenuAction::Restore {
+            ClientContextMenuTarget::HiddenWorkspace { workspace_id } => match action {
+                ClientContextMenuAction::Restore => {
                     self.restore_hidden_workspace(workspace_id, outcome);
                 }
-            }
+                ClientContextMenuAction::Remove => {
+                    self.push_endpoint_method(
+                        crate::api::schema::Method::WorkspaceRemoveHidden(
+                            crate::api::schema::WorkspaceTarget { workspace_id },
+                        ),
+                        outcome,
+                    );
+                }
+                _ => {}
+            },
         }
         outcome.repaint = true;
     }

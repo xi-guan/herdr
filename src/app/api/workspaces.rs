@@ -469,6 +469,25 @@ impl App {
         response
     }
 
+    pub(super) fn handle_workspace_remove_hidden(
+        &mut self,
+        id: String,
+        target: WorkspaceTarget,
+    ) -> String {
+        if self
+            .state
+            .forget_hidden_space(&target.workspace_id)
+            .is_none()
+        {
+            return encode_error(
+                id,
+                "hidden_workspace_not_found",
+                format!("hidden workspace {} not found", target.workspace_id),
+            );
+        }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
     /// Each agent in the space that can say how to resume its conversation, in layout order.
     fn resumable_agents(&self, ws_idx: usize) -> Vec<crate::app::state::HiddenAgent> {
         let Some(ws) = self.state.workspaces.get(ws_idx) else {

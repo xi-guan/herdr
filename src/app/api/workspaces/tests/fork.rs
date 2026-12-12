@@ -271,6 +271,49 @@ fn api_workspace_unhide_rejects_an_unknown_id() {
 }
 
 #[test]
+fn api_workspace_remove_hidden_drops_only_that_entry() {
+    let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(
+        &Config::default(),
+        crate::app::AppPolicy::TEST,
+        None,
+        api_rx,
+        crate::api::EventHub::default(),
+    );
+    for id in ["w1", "w2"] {
+        app.state
+            .remember_hidden_space(crate::app::state::HiddenSpace::new(
+                id.into(),
+                None,
+                std::env::temp_dir(),
+            ));
+    }
+    let remove = |app: &mut App| {
+        app.handle_workspace_remove_hidden(
+            "req".into(),
+            WorkspaceTarget {
+                workspace_id: "w1".into(),
+            },
+        )
+    };
+
+    let success: SuccessResponse = serde_json::from_str(&remove(&mut app)).unwrap();
+    assert_eq!(success.result, ResponseResult::Ok {});
+    assert_eq!(
+        app.state
+            .hidden_spaces
+            .iter()
+            .map(|hidden| hidden.id.as_str())
+            .collect::<Vec<_>>(),
+        ["w2"]
+    );
+
+    let error: crate::api::schema::ErrorResponse = serde_json::from_str(&remove(&mut app)).unwrap();
+    assert_eq!(error.error.code, "hidden_workspace_not_found");
+}
+
+// hiding needs no explicit group intent: the parent takes its group, as close with intent would
+#[test]
 fn api_workspace_hide_noncontiguous_group_preserves_adversarial_identity_state() {
     let mut app = app_with_worktree_group();
     let parent = app.state.workspaces.remove(0);

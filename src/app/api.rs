@@ -1152,6 +1152,9 @@ impl App {
             Method::WorkspaceUnhide(params) => {
                 return self.handle_workspace_unhide(request.id, params)
             }
+            Method::WorkspaceRemoveHidden(target) => {
+                return self.handle_workspace_remove_hidden(request.id, target)
+            }
             Method::WorktreeList(_) | Method::WorktreeOpen(_) => {
                 return responses::encode_error(
                     request.id,

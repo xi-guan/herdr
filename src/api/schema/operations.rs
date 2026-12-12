@@ -175,6 +175,7 @@ mod tests {
             "workspace.close",
             "workspace.hide",
             "workspace.unhide",
+            "workspace.remove_hidden",
             "worktree.create",
             "worktree.open",
             "worktree.remove",

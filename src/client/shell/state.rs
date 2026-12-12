@@ -556,6 +556,7 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     Restore,
+    Remove,
 }
 
 #[derive(Debug)]

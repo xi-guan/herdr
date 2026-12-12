@@ -277,6 +277,10 @@ mod tests {
                 "workspace.unhide",
                 "5b4b86341064d4ae23e7ede74cc72204c3c811180e72dbccc5f6de836cc26f9c",
             ),
+            (
+                "workspace.remove_hidden",
+                "a2ae52dd3ecff54bae85ca22fae502909d6e3189f56374474abc745fa1e7681d",
+            ),
         ] {
             assert_eq!(actual.remove(method).as_deref(), Some(digest), "{method}");
             expected.remove(method);

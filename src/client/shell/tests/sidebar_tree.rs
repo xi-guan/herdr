@@ -1496,7 +1496,7 @@ fn left_clicking_a_hidden_space_only_points_at_it() {
 }
 
 #[test]
-fn right_clicking_a_hidden_space_offers_to_restore_it() {
+fn right_clicking_a_hidden_space_offers_to_unhide_or_remove_it() {
     let mut state = shell_with_one_hidden_space();
     let row = hidden_view(&mut state);
 
@@ -1519,7 +1519,7 @@ fn right_clicking_a_hidden_space_offers_to_restore_it() {
             .iter()
             .map(|item| item.label)
             .collect::<Vec<_>>(),
-        ["Restore"]
+        ["Unhide", "Remove"]
     );
     assert_eq!(state.selected_hidden_workspace.as_deref(), Some("ws_9"));
     assert!(
@@ -1528,6 +1528,32 @@ fn right_clicking_a_hidden_space_offers_to_restore_it() {
         menu.y,
         row.y
     );
+}
+
+#[test]
+fn removing_a_hidden_space_asks_the_server_to_drop_it() {
+    let mut state = shell_with_one_hidden_space();
+    hidden_view(&mut state);
+    state.open_hidden_workspace_context_menu("ws_9".into(), 1, 2);
+    let mut outcome = ClientShellInput::default();
+
+    state.activate_context_menu_item(1, &mut outcome);
+
+    let removed = outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::WorkspaceRemoveHidden(target) => {
+                    Some(target.workspace_id.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removed, ["ws_9"]);
+    assert!(restore_requests(&outcome).is_empty());
 }
 
 /// the rows only exist in their own view; the spaces tree owns those rows
