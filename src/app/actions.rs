@@ -755,7 +755,8 @@ impl AppState {
 
     /// newest first; hiding a space already remembered moves it to the front instead of listing it twice
     pub(crate) fn remember_hidden_space(&mut self, hidden: HiddenSpace) {
-        self.hidden_spaces.retain(|entry| entry.id != hidden.id);
+        self.hidden_spaces
+            .retain(|entry| entry.id != hidden.id && !entry.same_place(&hidden));
         self.hidden_spaces.insert(0, hidden);
         self.mark_session_dirty();
     }

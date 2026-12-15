@@ -285,7 +285,7 @@ fn api_workspace_remove_hidden_drops_only_that_entry() {
             .remember_hidden_space(crate::app::state::HiddenSpace::new(
                 id.into(),
                 None,
-                std::env::temp_dir(),
+                std::env::temp_dir().join(id),
             ));
     }
     let remove = |app: &mut App| {

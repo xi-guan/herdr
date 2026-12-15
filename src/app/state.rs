@@ -936,6 +936,10 @@ impl HiddenSpace {
     pub fn display_label(&self) -> &str {
         &self.resolved_label
     }
+
+    pub(crate) fn same_place(&self, other: &HiddenSpace) -> bool {
+        self.cwd == other.cwd && self.resolved_label == other.resolved_label
+    }
 }
 
 /// All application state — pure data, no channels or async runtime.
@@ -1110,7 +1114,12 @@ impl AppState {
                 HiddenSpace::new(hidden.id.clone(), hidden.label.clone(), hidden.cwd.clone())
                     .with_agents(agents)
             })
-            .collect()
+            .fold(Vec::new(), |mut kept: Vec<HiddenSpace>, hidden| {
+                if !kept.iter().any(|newer| newer.same_place(&hidden)) {
+                    kept.push(hidden);
+                }
+                kept
+            })
     }
 
     /// when the earliest hold runs out, so the loop repaints the border the moment it does.

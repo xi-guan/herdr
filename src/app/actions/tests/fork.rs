@@ -16,6 +16,37 @@ fn hiding_the_same_space_twice_leaves_one_row() {
     assert!(state.hidden_spaces.is_empty());
 }
 
+#[test]
+fn hiding_a_reopened_space_replaces_its_older_row() {
+    let mut state = app_with_workspaces(&["a"]);
+    let older = HiddenSpace::new("w1".into(), None, "/repo/rtk".into());
+    let renamed = HiddenSpace::new("w2".into(), Some("sandbox".into()), "/repo/rtk".into());
+    let newer = HiddenSpace::new("w3".into(), None, "/repo/rtk".into());
+    state.remember_hidden_space(older);
+    state.remember_hidden_space(renamed.clone());
+    state.remember_hidden_space(newer.clone());
+
+    assert_eq!(state.hidden_spaces, vec![newer, renamed]);
+}
+
+#[test]
+fn loading_keeps_only_the_newest_row_of_a_space() {
+    let row = |id: &str, cwd: &str| crate::persist::HiddenSpaceSnapshot {
+        id: id.into(),
+        label: None,
+        cwd: cwd.into(),
+        agents: Vec::new(),
+    };
+    let loaded = AppState::hidden_spaces_from_snapshot(&[
+        row("w3", "/repo/rtk"),
+        row("w2", "/repo/radar"),
+        row("w1", "/repo/rtk"),
+    ]);
+
+    let ids: Vec<_> = loaded.iter().map(|hidden| hidden.id.as_str()).collect();
+    assert_eq!(ids, ["w3", "w2"]);
+}
+
 // an auto-named space comes back under the same name, because the name was always the directory
 #[test]
 fn a_hidden_space_without_a_custom_name_reads_as_its_directory() {
