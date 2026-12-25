@@ -349,3 +349,68 @@ fn completion_after_focused_terminal_attach_disconnects_is_unseen() {
         assert!(!pane_seen(server, pane_id));
     });
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn server_exit_closes_stubborn_panes_together() {
+    const PANES: u32 = 8;
+    let mut server = test_headless_server();
+    let dir = server.client_socket_path.parent().unwrap().to_path_buf();
+    let mut ready_files = Vec::new();
+    for index in 0..PANES {
+        let ready = dir.join(format!("ready-{index}"));
+        let runtime = crate::terminal::TerminalRuntime::spawn_argv_command(
+            crate::layout::PaneId::from_raw(90_000 + index),
+            24,
+            80,
+            dir.clone(),
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "trap '' HUP TERM; : > \"$0\"; exec sleep 30".into(),
+                ready.display().to_string(),
+            ],
+            &Default::default(),
+            crate::pane::AgentDetection::Disabled,
+            0,
+            Default::default(),
+            None,
+            server.app.event_tx.clone(),
+            server.app.render_notify.clone(),
+            server.app.render_dirty.clone(),
+        )
+        .expect("spawn stubborn pane");
+        server
+            .app
+            .terminal_runtimes
+            .insert(crate::terminal::TerminalId::alloc(), runtime);
+        ready_files.push(ready);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready_files.iter().all(|path| path.exists()) {
+        assert!(Instant::now() < deadline, "panes must ignore HUP and TERM");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pids: Vec<u32> = server
+        .app
+        .terminal_runtimes
+        .values()
+        .filter_map(|runtime| runtime.child_pid())
+        .collect();
+    assert_eq!(pids.len(), PANES as usize);
+
+    server.initiate_shutdown();
+    let started = Instant::now();
+    server.run().await.expect("server loop shuts down cleanly");
+    drop(server);
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "closing {PANES} panes took {elapsed:?}"
+    );
+    assert!(pids
+        .iter()
+        .all(|pid| !crate::platform::process_exists(*pid)));
+    let _ = fs::remove_dir_all(dir);
+}

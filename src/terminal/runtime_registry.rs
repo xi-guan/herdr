@@ -74,6 +74,19 @@ impl TerminalRuntimeRegistry {
         self.runtimes.drain()
     }
 
+    pub(crate) fn shutdown_all(&mut self) {
+        std::thread::scope(|scope| {
+            for (terminal_id, runtime) in self.runtimes.drain() {
+                let spawned = std::thread::Builder::new()
+                    .name("pane-shutdown".into())
+                    .spawn_scoped(scope, move || runtime.shutdown());
+                if let Err(err) = spawned {
+                    tracing::warn!(terminal = %terminal_id, %err, "pane closed without its own shutdown thread");
+                }
+            }
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn drain(&mut self) -> impl Iterator<Item = (TerminalId, TerminalRuntime)> + '_ {
         self.runtimes.drain()

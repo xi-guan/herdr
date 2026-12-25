@@ -698,6 +698,8 @@ impl HeadlessServer {
             self.app.save_session_on_shutdown();
         }
 
+        self.app.terminal_runtimes.shutdown_all();
+
         info!("headless server exiting");
         Ok(())
     }
