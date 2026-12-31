@@ -12,6 +12,7 @@ struct PendingAgentResumeCandidate {
     plan: crate::agent_resume::AgentResumePlan,
     rows: u16,
     cols: u16,
+    on_screen: bool,
 }
 
 impl App {
@@ -63,6 +64,7 @@ impl App {
             plan,
             rows,
             cols,
+            ..
         } in pending
         {
             if self.terminal_runtimes.get(&terminal_id).is_some() {
@@ -132,10 +134,13 @@ impl App {
                         plan,
                         rows: info.inner_rect.height,
                         cols: info.inner_rect.width,
+                        on_screen: self.state.active == Some(ws_idx)
+                            && tab_idx == ws.active_tab_index(),
                     });
                 }
             }
         }
+        pending.sort_by_key(|candidate| !candidate.on_screen);
         pending
     }
 
@@ -477,6 +482,53 @@ mod tests {
                 4
             );
         }
+    }
+
+    #[tokio::test]
+    async fn pending_agent_resume_starts_with_the_tab_on_screen() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = (0..3)
+            .map(|_| {
+                let mut workspace = crate::workspace::Workspace::test_new("restore");
+                workspace.test_add_tab(Some("second"));
+                workspace
+            })
+            .collect();
+        app.state.workspaces[1].active_tab = 1;
+        app.state.workspaces[2].active_tab = 1;
+        app.state.active = Some(2);
+        app.state.view.terminal_area = Rect::new(0, 0, 100, 30);
+        app.state.ensure_test_terminals();
+        for terminal in app.state.terminals.values_mut() {
+            terminal.cwd = std::path::PathBuf::from("__missing_resume_cwd__");
+            terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+                agent: "codex".into(),
+                argv: vec!["codex".into()],
+                dedupe_key: terminal.id.to_string(),
+            });
+        }
+        let tried = |app: &App, ws_idx: usize, tab_idx: usize| {
+            let tab = &app.state.workspaces[ws_idx].tabs[tab_idx];
+            let terminal_id = tab.terminal_id(tab.root_pane).unwrap();
+            app.state.terminals[terminal_id].restore_error.is_some()
+        };
+
+        let now = Instant::now();
+        assert!(app.start_pending_agent_resumes(now, true));
+        assert!(tried(&app, 2, 1));
+
+        app.state.active = Some(1);
+        let next = now + std::time::Duration::from_millis(100);
+        assert!(app.start_pending_agent_resumes(next, true));
+        assert!(tried(&app, 1, 1));
+        assert!(!tried(&app, 0, 0));
     }
 
     #[cfg(unix)]
