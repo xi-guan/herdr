@@ -533,6 +533,7 @@ impl HeadlessServer {
             return;
         }
         let now = Instant::now();
+        self.sync_viewed_tabs();
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app

@@ -414,3 +414,165 @@ async fn server_exit_closes_stubborn_panes_together() {
         .all(|pid| !crate::platform::process_exists(*pid)));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+fn server_with_sleeping_agents(count: usize) -> (HeadlessServer, Vec<crate::terminal::TerminalId>) {
+    let mut server = test_headless_server();
+    server.app.resume_agents_when_viewed = true;
+    server.app.state.workspaces = (0..count)
+        .map(|index| crate::workspace::Workspace::test_new(&format!("asleep-{index}")))
+        .collect();
+    server.app.state.active = Some(0);
+    server.app.state.mode = crate::app::Mode::Terminal;
+    server.app.state.ensure_test_terminals();
+    let terminal_ids = server
+        .app
+        .state
+        .workspaces
+        .iter()
+        .map(|ws| ws.terminal_id(ws.tabs[0].root_pane).unwrap().clone())
+        .collect::<Vec<_>>();
+    for terminal_id in &terminal_ids {
+        let terminal = server.app.state.terminals.get_mut(terminal_id).unwrap();
+        let _ = terminal.set_detected_state_with_screen_signals_at(
+            Some(crate::detect::Agent::Codex),
+            crate::detect::AgentState::Idle,
+            false,
+            false,
+            false,
+            false,
+            Instant::now(),
+        );
+        terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+            agent: "codex".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+            dedupe_key: terminal_id.to_string(),
+        });
+    }
+    (server, terminal_ids)
+}
+
+#[cfg(unix)]
+fn awake(server: &HeadlessServer, terminal_ids: &[crate::terminal::TerminalId]) -> Vec<bool> {
+    terminal_ids
+        .iter()
+        .map(|id| server.app.terminal_runtimes.get(id).is_some())
+        .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sleeping_agents_wake_in_the_tab_of_every_connected_client() {
+    let (mut server, terminal_ids) = server_with_sleeping_agents(3);
+    let _first = connect_matching_test_shell(&mut server, 1);
+    let _second = connect_matching_test_shell(&mut server, 2);
+    for (client_id, ws_idx) in [(1, 1), (2, 2)] {
+        let tab_id = server.app.public_tab_id(ws_idx, 0).unwrap();
+        assert!(server.focus_shell_client_on_tab(client_id, &tab_id));
+    }
+    server.app.state.active = Some(1);
+
+    let start = Instant::now();
+    for second in 1..5 {
+        server.handle_scheduled_tasks_headless(start + Duration::from_secs(second), false);
+    }
+
+    assert_eq!(awake(&server, &terminal_ids), [false, true, true]);
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+fn send_to_sleeping_pane(
+    server: &mut HeadlessServer,
+    method: api::schema::Method,
+) -> std::sync::mpsc::Receiver<String> {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "req".into(),
+            method,
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    response_rx
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_to_a_sleeping_agent_waits_until_it_takes_input() {
+    let (mut server, terminal_ids) = server_with_sleeping_agents(2);
+    server.render_and_stream();
+    let pane_id = server.app.state.workspaces[1].tabs[0].root_pane;
+    let target = server.app.public_pane_id(1, pane_id).unwrap();
+
+    let list = send_to_sleeping_pane(
+        &mut server,
+        api::schema::Method::AgentList(api::schema::EmptyParams::default()),
+    );
+    assert!(list.try_recv().unwrap().contains(&target));
+    assert_eq!(awake(&server, &terminal_ids), [false, false]);
+
+    let text = send_to_sleeping_pane(
+        &mut server,
+        api::schema::Method::PaneSendText(api::schema::PaneSendTextParams {
+            pane_id: target.clone(),
+            text: "first".into(),
+        }),
+    );
+    let keys = send_to_sleeping_pane(
+        &mut server,
+        api::schema::Method::AgentSendKeys(api::schema::AgentSendKeysParams {
+            target,
+            keys: vec!["enter".into()],
+        }),
+    );
+    assert_eq!(awake(&server, &terminal_ids), [false, true]);
+
+    let (runtime, mut typed) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+    server
+        .app
+        .terminal_runtimes
+        .insert(terminal_ids[1].clone(), runtime);
+    server.answer_requests_waiting_for_resume(Instant::now());
+    assert!(text.try_recv().is_err());
+    assert!(typed.try_recv().is_err());
+
+    server
+        .app
+        .terminal_runtimes
+        .get(&terminal_ids[1])
+        .unwrap()
+        .test_process_pty_bytes(b"\x1b[?2004h");
+    let now = Instant::now();
+    server.answer_requests_waiting_for_resume(now);
+    assert!(text.try_recv().is_err());
+    server.answer_requests_waiting_for_resume(now + Duration::from_millis(200));
+    assert!(text.try_recv().unwrap().contains("\"ok\""));
+    assert!(keys.try_recv().unwrap().contains("\"ok\""));
+    assert_eq!(typed.try_recv().unwrap().as_ref(), b"first");
+    assert_eq!(typed.try_recv().unwrap().as_ref(), b"\r");
+    shutdown_test_runtimes(&mut server);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn text_for_an_agent_that_never_comes_up_is_refused_instead_of_typed_into_its_shell() {
+    let (mut server, _terminal_ids) = server_with_sleeping_agents(2);
+    server.render_and_stream();
+    let pane_id = server.app.state.workspaces[1].tabs[0].root_pane;
+    let target = server.app.public_pane_id(1, pane_id).unwrap();
+    let text = send_to_sleeping_pane(
+        &mut server,
+        api::schema::Method::PaneSendText(api::schema::PaneSendTextParams {
+            pane_id: target,
+            text: "rm -rf".into(),
+        }),
+    );
+
+    server.answer_requests_waiting_for_resume(Instant::now());
+    assert!(text.try_recv().is_err());
+    server.answer_requests_waiting_for_resume(Instant::now() + Duration::from_secs(5));
+    assert!(text.try_recv().unwrap().contains("agent_not_ready"));
+    shutdown_test_runtimes(&mut server);
+}

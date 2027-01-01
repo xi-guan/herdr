@@ -107,6 +107,10 @@ impl App {
         let mut pending = Vec::new();
         for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
             for (tab_idx, tab) in ws.tabs.iter().enumerate() {
+                let on_screen = self.tab_on_screen(ws_idx, tab_idx);
+                if (self.resume_agents_when_viewed && !on_screen) || !self.tab_has_sleepers(tab) {
+                    continue;
+                }
                 for info in
                     self.pending_agent_resume_pane_infos(ws_idx, tab_idx, tab, terminal_area)
                 {
@@ -134,14 +138,75 @@ impl App {
                         plan,
                         rows: info.inner_rect.height,
                         cols: info.inner_rect.width,
-                        on_screen: self.state.active == Some(ws_idx)
-                            && tab_idx == ws.active_tab_index(),
+                        on_screen,
                     });
                 }
             }
         }
         pending.sort_by_key(|candidate| !candidate.on_screen);
         pending
+    }
+
+    fn tab_on_screen(&self, ws_idx: usize, tab_idx: usize) -> bool {
+        let active = self.state.active == Some(ws_idx)
+            && tab_idx == self.state.workspaces[ws_idx].active_tab_index();
+        active
+            || self
+                .viewed_tabs
+                .iter()
+                .any(|tab| tab.workspace_index == ws_idx && tab.tab_index == tab_idx)
+    }
+
+    fn tab_has_sleepers(&self, tab: &crate::workspace::Tab) -> bool {
+        tab.panes.values().any(|pane| {
+            self.state
+                .terminals
+                .get(&pane.attached_terminal_id)
+                .is_some_and(|terminal| terminal.pending_agent_resume_plan.is_some())
+        })
+    }
+
+    pub(crate) fn wake_sleeping_agent(
+        &mut self,
+        terminal_id: &crate::terminal::TerminalId,
+        target: &super::terminal_targets::TerminalTarget,
+    ) -> bool {
+        let tab = &self.state.workspaces[target.ws_idx].tabs[target.tab_idx];
+        let (rows, cols) = self
+            .pending_agent_resume_pane_infos(
+                target.ws_idx,
+                target.tab_idx,
+                tab,
+                self.state.view.terminal_area,
+            )
+            .into_iter()
+            .find(|info| info.id == target.pane_id)
+            .map(|info| (info.inner_rect.height, info.inner_rect.width))
+            .filter(|&(rows, cols)| rows > 0 && cols > 0)
+            .unwrap_or((24, 80));
+        self.start_pending_agent_resume_for_terminal(terminal_id, rows, cols, true)
+            && self.terminal_runtimes.get(terminal_id).is_some()
+    }
+
+    pub(crate) fn resumed_agent_runs(&self, terminal_id: &crate::terminal::TerminalId) -> bool {
+        let agent = self
+            .state
+            .terminals
+            .get(terminal_id)
+            .and_then(|terminal| terminal.effective_known_agent());
+        agent
+            .zip(self.terminal_runtimes.get(terminal_id))
+            .is_some_and(|(agent, runtime)| super::agents::runtime_hosts_agent(runtime, agent))
+    }
+
+    pub(crate) fn resumed_agent_takes_input(
+        &self,
+        terminal_id: &crate::terminal::TerminalId,
+    ) -> bool {
+        self.terminal_runtimes
+            .get(terminal_id)
+            .is_some_and(|runtime| runtime.bracketed_paste_enabled())
+            && self.resumed_agent_runs(terminal_id)
     }
 
     fn pending_agent_resume_pane_infos(
@@ -529,6 +594,71 @@ mod tests {
         assert!(app.start_pending_agent_resumes(next, true));
         assert!(tried(&app, 1, 1));
         assert!(!tried(&app, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn agents_out_of_sight_stay_asleep_until_their_tab_is_viewed() {
+        let config: crate::config::Config =
+            toml::from_str("[session]\nresume_agents_when_viewed = true").unwrap();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &config,
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = (0..4)
+            .map(|_| crate::workspace::Workspace::test_new("restore"))
+            .collect();
+        app.state.active = Some(2);
+        app.state.view.terminal_area = Rect::new(0, 0, 100, 30);
+        app.state.ensure_test_terminals();
+        for terminal in app.state.terminals.values_mut() {
+            terminal.cwd = std::path::PathBuf::from("__missing_resume_cwd__");
+            terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+                agent: "codex".into(),
+                argv: vec!["codex".into()],
+                dedupe_key: terminal.id.to_string(),
+            });
+        }
+        let tried = |app: &App| {
+            (0..4)
+                .filter(|&ws_idx| {
+                    let tab = &app.state.workspaces[ws_idx].tabs[0];
+                    let terminal_id = tab.terminal_id(tab.root_pane).unwrap();
+                    app.state.terminals[terminal_id].restore_error.is_some()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut now = Instant::now();
+        let mut settle = |app: &mut App| {
+            for _ in 0..4 {
+                now += std::time::Duration::from_secs(1);
+                app.sync_pending_agent_resume_deadline(now);
+                app.start_pending_agent_resumes(now, true);
+            }
+        };
+
+        settle(&mut app);
+        assert_eq!(tried(&app), [2]);
+        assert!(app.has_pending_agent_resumes());
+        assert!(app.pending_agent_resume_deadline.is_none());
+
+        app.viewed_tabs = vec![crate::ui::TabSurfaceTarget {
+            workspace_index: 0,
+            tab_index: 0,
+        }];
+        settle(&mut app);
+        assert_eq!(tried(&app), [0, 2]);
+
+        app.state.active = Some(3);
+        settle(&mut app);
+        assert_eq!(tried(&app), [0, 2, 3]);
+
+        app.apply_live_config(&crate::config::Config::default(), &[], &[], false);
+        settle(&mut app);
+        assert_eq!(tried(&app), [0, 1, 2, 3]);
     }
 
     #[cfg(unix)]

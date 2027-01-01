@@ -81,6 +81,7 @@ mod lifecycle;
 mod native_graphics;
 mod notifications;
 mod render;
+mod resume_requests;
 mod retained_surface;
 mod surface_interest;
 
@@ -234,6 +235,7 @@ pub struct HeadlessServer {
     pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
     /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
     deferred_alt_screen_reads: Vec<api::ApiRequestMessage>,
+    requests_waiting_for_resume: Vec<resume_requests::RequestWaitingForResume>,
     /// Monotonic activity counter used to pick the most recently active client.
     next_activity_stamp: u64,
     /// Configured virtual terminal size used when no clients are connected.
@@ -382,6 +384,7 @@ impl HeadlessServer {
             terminal_attach_owners: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
             deferred_alt_screen_reads: Vec::new(),
+            requests_waiting_for_resume: Vec::new(),
             next_activity_stamp: 1,
             headless_size,
             effective_size: headless_size,
@@ -521,6 +524,11 @@ impl HeadlessServer {
                 needs_full_render = true;
                 needs_graphics_render = false;
             }
+            if self.answer_requests_waiting_for_resume(now) {
+                needs_render = true;
+                needs_full_render = true;
+                needs_graphics_render = false;
+            }
 
             if latest_shell_client(&self.clients).is_some() && self.app.ensure_default_workspace() {
                 needs_render = true;
@@ -620,6 +628,7 @@ impl HeadlessServer {
                 .pending_alt_screen_reads
                 .iter()
                 .map(|pending| pending.next_deadline())
+                .chain(self.next_resume_poll(now))
                 .fold(next_deadline, |deadline, pending| {
                     Some(deadline.map_or(pending, |current| current.min(pending)))
                 });
@@ -778,6 +787,7 @@ impl HeadlessServer {
             return;
         }
         let now = Instant::now();
+        self.sync_viewed_tabs();
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app
@@ -3042,6 +3052,10 @@ impl HeadlessServer {
             return false;
         }
 
+        let Some(msg) = self.hold_request_for_sleeping_agent(msg) else {
+            return true;
+        };
+
         let frozen_alt_screen_read = match self.alt_screen_read_conflict(&msg.request) {
             AltScreenReadConflict::None => None,
             AltScreenReadConflict::Frozen(snapshot) => Some(snapshot),
@@ -3499,6 +3513,7 @@ impl HeadlessServer {
         if geometry_dirty {
             self.app.pending_agent_resume_deadline = None;
         } else {
+            self.sync_viewed_tabs();
             self.app.sync_pending_agent_resume_deadline(now);
             changed |= self
                 .app

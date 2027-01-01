@@ -25,6 +25,7 @@ mod session;
 pub mod state;
 mod tab_bar_status;
 mod terminal_targets;
+pub(crate) use terminal_targets::TerminalTarget;
 mod terminal_titles;
 mod theme_sync;
 mod window_title;
@@ -147,6 +148,8 @@ pub struct App {
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
     startup_per_agent_delay: Duration,
+    pub(crate) resume_agents_when_viewed: bool,
+    pub(crate) viewed_tabs: Vec<crate::ui::TabSurfaceTarget>,
     next_agent_resume_at: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
@@ -686,6 +689,8 @@ impl App {
             startup_per_agent_delay: Duration::from_millis(
                 config.session.startup_per_agent_delay_ms.into(),
             ),
+            resume_agents_when_viewed: config.session.resume_agents_when_viewed,
+            viewed_tabs: Vec::new(),
             next_agent_resume_at: None,
             session_save_deadline: None,
             session_save_thread: None,
@@ -959,6 +964,9 @@ impl App {
             }
         }
 
+        if !invalid_section("session") {
+            self.resume_agents_when_viewed = config.session.resume_agents_when_viewed;
+        }
         if !invalid_section("session")
             && Duration::from_millis(config.session.startup_per_agent_delay_ms.into())
                 != self.startup_per_agent_delay
